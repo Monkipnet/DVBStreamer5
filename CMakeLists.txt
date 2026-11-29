@@ -605,6 +605,10 @@ add_executable(dvbstreamer5_cw_generation_test tests/test_cw_generation_boundary
 target_include_directories(dvbstreamer5_cw_generation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME cw_generation_boundary_v645 COMMAND dvbstreamer5_cw_generation_test)
 
+add_executable(dvbstreamer5_ordinary_reply_test tests/test_ordinary_reply_v646.cpp)
+target_include_directories(dvbstreamer5_ordinary_reply_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME ordinary_reply_v646 COMMAND dvbstreamer5_ordinary_reply_test)
+
 # V642: exercise the actual manager using an opaque synthetic TS plugin.
 add_library(dvbstreamer5_ca_parallel_test_plugin SHARED tests/ca_parallel_test_plugin.cpp)
 target_include_directories(dvbstreamer5_ca_parallel_test_plugin PRIVATE ${CMAKE_SOURCE_DIR}/src)

@@ -28,4 +28,11 @@ void installSupersedingCw(Slot& slot, unsigned char mode, const Bytes* bytes,
     install(mode, bytes);
     clearPendingCw(slot);
 }
+// A missing reply half must not replace installed state.
+template<class Install>
+bool applyNonemptyReply(bool absent, Install&& install) {
+    if (absent) return false;
+    install();
+    return true;
+}
 } // namespace dvbstreamer5::ca::newcamd

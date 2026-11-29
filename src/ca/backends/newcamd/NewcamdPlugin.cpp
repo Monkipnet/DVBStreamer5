@@ -258,6 +258,7 @@ struct ServiceBinding {
     uint64_t fastEcmIgnoredHalves = 0;
     uint64_t fastEcmStages = 0;
     uint64_t fastEcmZeroCwSkips = 0;
+    uint64_t ordinaryVideoGuardZeroSkips = 0;
     uint64_t fastEcmUnchangedCwSkips = 0;
     // Service-private, parity-specific Irdeto CW cache; never shared
     // between services, even when all use a single physical smartcard.
@@ -1185,6 +1186,8 @@ void configure_service_callback(NewcamdInstance* inst,
                 std::lock_guard<std::mutex> serviceLock(target->mutex);
                 const bool fastEcm =
                     currentEcmMode != 0 && is_fast_ecm_caid(target->defaultCaid);
+                const bool ordinaryVideoGuard = !fastEcm &&
+                    is_videoguard_caid(target->defaultCaid);
                 const bool irdetoBuffer = !fastEcm &&
                     is_irdeto_caid(target->defaultCaid) && irdetoCwBufferEnabled();
                 const uint8_t expectedParity =
@@ -1286,6 +1289,30 @@ void configure_service_callback(NewcamdInstance* inst,
                             install_control_word(slot, currentEcmMode, cw);
                             installed = true;
                         }
+                    } else if (ordinaryVideoGuard) {
+                        installed = dvbstreamer5::ca::newcamd::applyNonemptyReply(
+                            zeroCw, [&] {
+                                dvbstreamer5::ca::newcamd::installSupersedingCw(
+                                    slot, currentEcmMode, cw,
+                                    [&](uint8_t mode, const uint8_t* bytes) {
+                                        install_control_word(slot, mode, bytes);
+                                    });
+                                std::memcpy(slot.lastReceivedCw.data(), cw,
+                                            slot.lastReceivedCw.size());
+                                slot.haveLastReceivedCw = true;
+                                slot.lastReceivedEcmMode = currentEcmMode;
+                            });
+                        acceptedCw = installed;
+                        if (!installed) {
+                            fastAction = "skip-zero";
+                            const auto n = ++target->ordinaryVideoGuardZeroSkips;
+                            if (n <= 3 || (n & (n - 1)) == 0) {
+                                std::cerr << "NEWCAMD ZERO HALF IGNORED: stream=" << streamId
+                                          << " sid=" << target->serviceId
+                                          << " parity=" << ((parity & 1U) ? "ODD" : "EVEN")
+                                          << " occurrences=" << n << std::endl;
+                            }
+                        }
                     } else {
                         install_control_word(slot, currentEcmMode, cw);
                         installed = true;
@@ -1360,7 +1387,8 @@ void configure_service_callback(NewcamdInstance* inst,
                               << " latency_ms=" << latency
                               << " cw_action=" << fastAction << std::endl;
                 }
-                if (((!fastEcm && !irdetoBuffer && (parity & 1)) ||
+                if (((!fastEcm && !irdetoBuffer && !ordinaryVideoGuard && (parity & 1)) ||
+                     (ordinaryVideoGuard && acceptedCw) ||
                      ((!fastEcm && irdetoBuffer) && (parity & 1) && acceptedCw) ||
                      (fastEcm && acceptedCw)) && !currentSignature.empty()) {
                     target->lastSuccessfulEcmSignature = currentSignature;
@@ -2255,6 +2283,7 @@ static int newcamd_process_ts(void* instance, const char* stream_id, uint8_t* da
             << " fast_activations=" << binding.fastEcmPendingActivations
              << " fast_boundary_drained_packets=" << binding.fastEcmBoundaryDrainedPackets
             << " fast_zero_skips=" << binding.fastEcmZeroCwSkips
+             << " ordinary_videoguard_zero_skips=" << binding.ordinaryVideoGuardZeroSkips
             << " fast_unchanged_skips=" << binding.fastEcmUnchangedCwSkips
             << " irdeto_cw_buffer=" << (irdetoBuffer ? 1 : 0)
             << " irdeto_staged=" << binding.irdetoCwStages
