@@ -13,6 +13,7 @@
 
 #include "ConfigManager.h"
 #include "ca/CaBackendPluginApi.h"
+#include "media/InputStageDiagnostic.h"
 
 struct CaBackendReaderBinding {
     std::string key;
@@ -79,6 +80,7 @@ private:
         bool busy = false;
         bool closing = false;
         std::condition_variable changed;
+        dvbstreamer5::inputdiag::Probe diagnostic;
     };
 
     struct ServiceSession {

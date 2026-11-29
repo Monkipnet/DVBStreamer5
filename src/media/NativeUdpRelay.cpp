@@ -1,5 +1,6 @@
 #include "media/NativeUdpRelay.h"
 #include "TsCcStageTrace.h"
+#include "media/InputStageDiagnostic.h"
 #include "media/TsAvStageTrace.h"
 #include "media/PcrStageTrace.h"
 
@@ -971,6 +972,9 @@ void NativeUdpRelay::run() {
         std::cerr << "TS AV STAGE CONFIG stream=" << config_.streamId
                   << " video_pid=" << avVideoPid << " audio_pid=" << avAudioPid
                   << " diagnostic_only=1" << std::endl;
+    inputdiag::Probe inputPreRemap(config_.streamId,"relay_pre_remap");
+    inputdiag::Probe inputPreCa(config_.streamId,"pre_ca");
+    inputdiag::Probe inputPostCa(config_.streamId,"post_ca");
     TsCcStageTrace ccBeforeCa(config_.streamId,"pre_ca");
     TsCcStageTrace ccAfterCa(config_.streamId,"post_ca");
     TsCcStageTrace ccPreOutput(config_.streamId,"pre_output");
@@ -1882,6 +1886,8 @@ void NativeUdpRelay::run() {
         const auto pipelineStarted = measureDvbPipeline
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
+        if (measureDvbPipeline)
+            inputPreRemap.transport(reinterpret_cast<const std::uint8_t*>(packets.data()), packets.size()*188U);
         if (!packets.empty() && config_.observeSourceTransport) {
             sourceObservedTransport.resize(
                 packets.size() * dvbstreamer5::media::mpegts::kPacketSize);
@@ -1919,6 +1925,8 @@ void NativeUdpRelay::run() {
             packets.swap(remappedPackets);
         }
 
+        if (measureDvbPipeline && !packets.empty())
+            inputPreCa.transport(reinterpret_cast<const std::uint8_t*>(packets.data()), packets.size()*188U);
         if (!packets.empty() && config_.processTransport) {
             if(ccTraceEnabled || avTraceEnabled){
                 const auto* ts=reinterpret_cast<const std::uint8_t*>(packets.data());
@@ -1978,6 +1986,8 @@ void NativeUdpRelay::run() {
             }
         }
 
+        if (measureDvbPipeline && !packets.empty())
+            inputPostCa.transport(reinterpret_cast<const std::uint8_t*>(packets.data()), packets.size()*188U);
         if (!packets.empty()) {
             // This counter represents the selected service entering the output
             // pipeline. Shared DVB receives the complete transponder, but after

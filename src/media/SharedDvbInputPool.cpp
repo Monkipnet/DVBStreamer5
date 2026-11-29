@@ -1,6 +1,7 @@
 #include "media/SharedDvbInputPool.h"
 #include "media/SharedDvbTuneKey.h"
 #include "media/TransportStream.h"
+#include "media/InputStageDiagnostic.h"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@ bool logCounter(std::uint64_t value) {
 struct SharedDvbInputPool::Impl {
     struct Subscriber {
         std::string streamId;
+        inputdiag::Probe rawDiag;
         DataCallback onData;
         FinishCallback onFinish;
         std::shared_ptr<SharedDvbPidAdmission> pidAdmission;
@@ -86,11 +88,14 @@ struct SharedDvbInputPool::Impl {
         std::uint64_t diagGapsOver200Ms = 0, diagCallbackMaxMs = 0;
         std::uint64_t diagCallbacksOver100Ms = 0, diagEmptyWaitMaxMs = 0;
         std::uint64_t slowCallbackEvents = 0;
+        inputdiag::Probe queueDiag(subscriber->streamId,"shared_queue");
         std::size_t diagPendingPeakBytes = 0;
         auto lastChunkAt = std::chrono::steady_clock::time_point{};
         for (;;) {
             std::shared_ptr<const std::vector<std::uint8_t>> chunk;
             bool finished = false;
+            std::size_t diagQueueDepth = 0;
+            std::uint64_t diagDroppedChunks = 0;
             std::string finishError;
             const auto waitBegin = std::chrono::steady_clock::now();
             {
@@ -107,6 +112,8 @@ struct SharedDvbInputPool::Impl {
                     chunk = std::move(subscriber->queue.front());
                     subscriber->queue.pop_front();
                     subscriber->queuedBytes -= chunk ? chunk->size() : 0;
+                    diagQueueDepth = subscriber->queuedBytes;
+                    diagDroppedChunks = subscriber->droppedChunks;
                     if (diagnostic) {
                         diagPendingPeakBytes = std::max(
                             diagPendingPeakBytes, subscriber->queuedBytes);
@@ -134,6 +141,7 @@ struct SharedDvbInputPool::Impl {
                         diagEmptyWaitMaxMs, waitedMs);
                     lastChunkAt = callbackBegin;
                 }
+                queueDiag.transport(chunk->data(),chunk->size());
                 bool accepted = false;
                 try {
                     accepted = subscriber->onData &&
@@ -151,6 +159,9 @@ struct SharedDvbInputPool::Impl {
                 const auto callbackMs = static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         callbackEnd - callbackBegin).count());
+                queueDiag.queue(diagQueueDepth,diagDroppedChunks,
+                    static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(callbackBegin-waitBegin).count()),
+                    static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(callbackEnd-callbackBegin).count()));
                 if (callbackMs > 100 && logCounter(++slowCallbackEvents)) {
                     std::cerr << "SHARED DVB SUBSCRIBER SLOW stream="
                               << subscriber->streamId
@@ -438,6 +449,8 @@ struct SharedDvbInputPool::Impl {
                     return true;
                 });
             if (aligned.empty()) continue;
+            for (const auto& subscriber : subscribers)
+                subscriber->rawDiag.transport(aligned.data(),aligned.size());
             auto chunk = std::make_shared<const std::vector<std::uint8_t>>(
                 std::move(aligned));
             if (bus->jitterMs.load(std::memory_order_relaxed) > 0 || !jitterQueue.empty()) {
@@ -612,6 +625,7 @@ struct SharedDvbInputPool::Impl {
 
             auto subscriber = std::make_shared<Subscriber>();
             subscriber->streamId = streamId;
+            subscriber->rawDiag.configure(streamId,"dvr_aligned");
             subscriber->jitterMs = requested.jitterMs;
             subscriber->pidAdmission = std::move(pidAdmission);
             subscriber->onData = std::move(onData);

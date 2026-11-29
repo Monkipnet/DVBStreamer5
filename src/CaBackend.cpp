@@ -581,7 +581,17 @@ bool CaBackendManager::processTransport(const std::string& streamId, uint8_t* da
         // The C ABI must not throw; still release the transport gate on error.
     }
     const auto finished = Clock::now();
-    if (parallel) lock.lock();
+    // The busy gate serializes the probe and pins the session until return.
+    if (parallel) {
+        try {
+            gate->diagnostic.configure(streamId,"ca_manager");
+            gate->diagnostic.ca(
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(started-entered).count()),
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(finished-started).count()),
+                rc == DVBSTREAMER5_CA_RESULT_ERROR, rc == DVBSTREAMER5_CA_RESULT_RETRY);
+        } catch (...) {}
+        lock.lock();
+    }
     // The registered session pins the backend until stop drains this gate.
     gate->busy = false;
     gate->changed.notify_all();
