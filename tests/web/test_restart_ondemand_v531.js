@@ -29,7 +29,7 @@ assert.ok(api.includes('isPanelSessionAuthorized(req) || isAuthorized(req)'));
 // systemd-run --on-active creates a separate timer/oneshot owned by PID 1.
 const restart = actions.slice(actions.indexOf('bool HttpServer::handleRestartProgram('),
                               actions.indexOf('void HttpServer::handleDeleteStream('));
-assert.ok(restart.includes('/usr/bin/systemd-run --quiet --no-block --on-active=2s'));
+assert.ok(restart.includes('systemdRunPath + " --quiet --no-block --on-active=2s "'));
 assert.ok(restart.includes('restartScript.replace(pos, 2, service)'));
 assert.ok(restart.includes('const bool safeInstance = instanceId.size() <= 32'));
 assert.ok(restart.includes('if (!safeInstance)'));

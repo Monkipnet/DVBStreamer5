@@ -1160,6 +1160,22 @@ bool HttpServer::handleRestartProgram(std::string* error) {
     }
     const std::string service = instanceId.empty()
         ? "dvbstreamer5.service" : "dvbstreamer5@" + instanceId + ".service";
+    // V641: preflight fixed trusted paths; older Ubuntu installations
+    // without usrmerge can have systemctl only in /bin.
+    const auto executable = [](const char* first, const char* second) -> std::string {
+        if (::access(first, X_OK) == 0) return first;
+        if (::access(second, X_OK) == 0) return second;
+        return {};
+    };
+    const std::string systemctlPath = executable("/usr/bin/systemctl", "/bin/systemctl");
+    const std::string systemdRunPath = executable("/usr/bin/systemd-run", "/bin/systemd-run");
+    const std::string timeoutPath = executable("/usr/bin/timeout", "/bin/timeout");
+    if (systemctlPath.empty() || systemdRunPath.empty() || timeoutPath.empty() ||
+        ::access("/bin/sh", X_OK) != 0) {
+        if (error) *error = "Required restart executable missing: systemctl, systemd-run, timeout or /bin/sh";
+        std::cerr << "PROGRAM RESTART V641 FAILED action=preflight-missing-executable" << std::endl;
+        return false;
+    }
     // V639: first enqueue STOP to suppress Restart=on-failure. Kill only
     // this unit's cgroup, not every DVBStreamer5 process on the server.
     // A separate synchronous stop is the barrier before starting a new
@@ -1167,28 +1183,38 @@ bool HttpServer::handleRestartProgram(std::string* error) {
     // If a task is stuck in uninterruptible kernel I/O, fail the helper
     // after 15s rather than starting a second copy alongside the old one.
     std::string restartScript = R"restart(/usr/bin/systemctl --no-block stop "$1" && { /usr/bin/systemctl --kill-who=all --signal=SIGKILL kill "$1" || :; } && /usr/bin/timeout 15s /usr/bin/systemctl stop "$1" && /usr/bin/systemctl --no-block start "$1")restart";
-    // V640: expand only the server-validated unit name here. No shell dollar
-    // parameters are passed through systemd's ExecStart expansion layer.
+    // Substitute only paths from the fixed allowlist above and the validated
+    // unit name. No shell dollar parameters reach systemd's ExecStart.
+    const auto substitute = [&restartScript](const std::string& from, const std::string& to) {
+        for (std::size_t pos = restartScript.find(from); pos != std::string::npos;
+             pos = restartScript.find(from, pos + to.size()))
+            restartScript.replace(pos, from.size(), to);
+    };
+    substitute("/usr/bin/systemctl", systemctlPath);
+    substitute("/usr/bin/timeout", timeoutPath);
     for (std::size_t pos = restartScript.find("$1"); pos != std::string::npos;
          pos = restartScript.find("$1", pos + service.size()))
         restartScript.replace(pos, 2, service);
-    std::cerr << "PROGRAM RESTART V640 REQUEST service=" << service
+    std::cerr << "PROGRAM RESTART V641 REQUEST service=" << service
+              << " systemctl=" << systemctlPath
+              << " systemd_run=" << systemdRunPath
+              << " timeout=" << timeoutPath
               << " unit=dvbstreamer5-panel-restart-" << nonce << std::endl;
     const std::string command =
-        "/usr/bin/systemd-run --quiet --no-block --on-active=2s "
+        systemdRunPath + " --quiet --no-block --on-active=2s "
         "--timer-property=AccuracySec=100ms "
         "--unit=dvbstreamer5-panel-restart-" + std::to_string(nonce) +
         " /bin/sh -c '" + restartScript + "'";
     const int rc = std::system(command.c_str());
     if (rc != 0) {
-        std::cerr << "PROGRAM RESTART V640 FAILED"
+        std::cerr << "PROGRAM RESTART V641 FAILED"
                   << " action=schedule-independent-systemd-timer"
                   << " rc=" << rc << std::endl;
         if (error) *error = "systemd-run failed (status " + std::to_string(rc) +
             "); check PROGRAM RESTART in the service log";
         return false;
     }
-    std::cerr << "PROGRAM RESTART V640 SCHEDULED"
+    std::cerr << "PROGRAM RESTART V641 SCHEDULED"
               << " action=independent-forced-stop-start"
               << " delay_s=2 service=" << service
               << " unit=dvbstreamer5-panel-restart-" << nonce

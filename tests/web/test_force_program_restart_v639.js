@@ -12,14 +12,26 @@ const script = actions.match(/R"restart\((.*?)\)restart"/s)?.[1];
 assert.ok(script);
 assert.ok(actions.includes('--timer-property=AccuracySec=100ms'));
 assert.ok(actions.includes('restartScript.replace(pos, 2, service)'));
-assert.ok(actions.includes('PROGRAM RESTART V640 REQUEST'));
+assert.ok(actions.includes('PROGRAM RESTART V641 REQUEST'));
+assert.ok(actions.includes('executable("/usr/bin/systemctl", "/bin/systemctl")'));
+assert.ok(actions.includes('executable("/usr/bin/systemd-run", "/bin/systemd-run")'));
+assert.ok(actions.includes('executable("/usr/bin/timeout", "/bin/timeout")'));
+assert.ok(actions.includes('substitute("/usr/bin/systemctl", systemctlPath)'));
+assert.ok(actions.includes('substitute("/usr/bin/timeout", timeoutPath)'));
+assert.ok(actions.includes('systemdRunPath + " --quiet --no-block --on-active=2s "'));
+assert.ok(actions.includes('action=preflight-missing-executable'));
 assert.ok(api.includes('res.set("X-DVBStreamer5-Generation", generation)'));
 assert.ok(api.includes('apiKeyAttempt ||'));
 // Execute the real helper shell logic with fake systemctl and timeout.
 // No services are stopped in CI; test order, failure barrier and isolation.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(),'restart-v639-'));
 try {
-  const fake = path.join(dir,'systemctl');
+  // Emulate both usrmerged and split /usr installations, using only the
+  // resolved executable path in the actual restart shell command.
+  for (const layout of ['usr/bin','bin']) {
+  const bin = path.join(dir,layout);
+  fs.mkdirSync(bin,{recursive:true});
+  const fake = path.join(bin,'systemctl');
   fs.writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TRACE"\ncase "$*" in "--no-block stop "*) [ "$FAIL" != enqueue ];; "--kill-who=all "*) [ "$FAIL" != kill ];; "stop "*) [ "$FAIL" != stop ];; *) exit 0;; esac\n',{mode:0o755});
   const trace=path.join(dir,'trace');
   for (const unit of ['dvbstreamer5.service','dvbstreamer5@03.service']) {
@@ -33,6 +45,7 @@ try {
       assert.deepEqual(fs.readFileSync(trace,'utf8').trim().split('\n'),expected);
       assert.equal(run.status===0,fail!=='enqueue'&&fail!=='stop');
     }
+  }
   }
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 const body = ui.slice(ui.indexOf('async function restartProgram() {'),ui.indexOf('function mptsConfigOnly('));
