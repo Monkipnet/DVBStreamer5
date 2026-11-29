@@ -4,6 +4,7 @@
 #include "../../CaBackendPluginApi.h"
 #include "NewcamdClient.h"
 #include "IrdetoCwBufferPolicy.h"
+#include "CwGenerationBoundary.h"
 #include "TsIntegrityMonitor.h"
 #include "SharedCwBroker.h"
 extern "C" {
@@ -139,6 +140,7 @@ struct ControlWordSlot {
     uint64_t updates = 0;
     std::array<uint8_t, 8> lastReceivedCw{};
     bool haveLastReceivedCw = false;
+    uint8_t lastReceivedEcmMode = 0;
     std::array<uint8_t, 8> pendingCw{};
     bool pendingValid = false;
     uint8_t pendingEcmMode = 0;
@@ -252,6 +254,7 @@ struct ServiceBinding {
     bool icamModeLogged = false;
     uint8_t fastEcmObservedParity = 0; // MPEG-TS scrambling_control: 2=EVEN, 3=ODD
     uint64_t fastEcmPendingActivations = 0;
+    uint64_t fastEcmBoundaryDrainedPackets = 0;
     uint64_t fastEcmIgnoredHalves = 0;
     uint64_t fastEcmStages = 0;
     uint64_t fastEcmZeroCwSkips = 0;
@@ -1197,7 +1200,8 @@ void configure_service_callback(NewcamdInstance* inst,
 
                 const uint8_t tscParity = (parity & 1) ? 3U : 2U;
                 const bool zeroCw = cw_is_zero(cw);
-                const bool changedCw = !zeroCw && cw_differs(slot, cw);
+                const bool changedCw = !zeroCw && (cw_differs(slot, cw) ||
+                    (fastEcm && slot.lastReceivedEcmMode != currentEcmMode));
                 const auto irdetoDecision =
                     dvbstreamer5::ca::newcamd::IrdetoCwBufferPolicy::decide(
                         zeroCw, changedCw, slot.valid,
@@ -1237,6 +1241,7 @@ void configure_service_callback(NewcamdInstance* inst,
                         std::memcpy(
                             slot.lastReceivedCw.data(), cw, slot.lastReceivedCw.size());
                         slot.haveLastReceivedCw = true;
+                        slot.lastReceivedEcmMode = currentEcmMode;
                         acceptedCw = true;
 
                         // Sky FastECM can deliver the next CW before the transport
@@ -1253,7 +1258,11 @@ void configure_service_callback(NewcamdInstance* inst,
                             ++target->fastEcmStages;
                             fastAction = "stage";
                         } else {
-                            install_control_word(slot, currentEcmMode, cw);
+                            dvbstreamer5::ca::newcamd::installSupersedingCw(
+                                slot, currentEcmMode, cw,
+                                [&](uint8_t mode, const uint8_t* bytes) {
+                                    install_control_word(slot, mode, bytes);
+                                });
                             installed = true;
                         }
                     } else if (irdetoBuffer) {
@@ -2029,12 +2038,27 @@ static int newcamd_process_ts(void* instance, const char* stream_id, uint8_t* da
             ControlWordSlot& enteringSlot =
                 scramblingControl == 3 ? binding.odd : binding.even;
             if (enteringSlot.pendingValid) {
-                install_control_word(
-                    enteringSlot,
-                    enteringSlot.pendingEcmMode,
-                    enteringSlot.pendingCw.data());
-                enteringSlot.pendingValid = false;
-                enteringSlot.pendingEcmMode = 0;
+                auto& pendingBatch = scramblingControl == 3
+                    ? binding.csaBatch.odd : binding.csaBatch.even;
+                size_t& pendingCount = scramblingControl == 3
+                    ? binding.csaBatch.oddCount : binding.csaBatch.evenCount;
+                const size_t beforeDrain = pendingCount;
+                const bool activated = dvbstreamer5::ca::newcamd::activatePendingCw(
+                    enteringSlot, pendingCount,
+                    [&] {
+                        decrypt_csa_batch_chunk(enteringSlot, pendingBatch, pendingCount,
+                                                false, binding, diagnostics);
+                    },
+                    [&](uint8_t mode, const uint8_t* bytes) {
+                        install_control_word(enteringSlot, mode, bytes);
+                    });
+                if (!activated) {
+                    // Leave the new packet scrambled rather than mixing generations.
+                    binding.fastEcmObservedParity = 0;
+                    waitingForKey = true;
+                    continue;
+                }
+                binding.fastEcmBoundaryDrainedPackets += beforeDrain;
                 ++binding.cwUpdates;
                 ++binding.fastEcmPendingActivations;
                 // This is the normal CW transition, not an error. Keep it
@@ -2229,6 +2253,7 @@ static int newcamd_process_ts(void* instance, const char* stream_id, uint8_t* da
             << " sample_tei=" << (binding.diagSampleTei ? 1 : 0)
             << " fast_tsc=" << static_cast<unsigned>(binding.fastEcmObservedParity)
             << " fast_activations=" << binding.fastEcmPendingActivations
+             << " fast_boundary_drained_packets=" << binding.fastEcmBoundaryDrainedPackets
             << " fast_zero_skips=" << binding.fastEcmZeroCwSkips
             << " fast_unchanged_skips=" << binding.fastEcmUnchangedCwSkips
             << " irdeto_cw_buffer=" << (irdetoBuffer ? 1 : 0)
