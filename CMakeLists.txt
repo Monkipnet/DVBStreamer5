@@ -597,6 +597,21 @@ target_link_libraries(dvbstreamer5_ticker_test PRIVATE
     dvbstreamer5_media_core dvbstreamer5_jsoncpp)
 add_test(NAME ticker_smoke COMMAND dvbstreamer5_ticker_test)
 
+# V642: exercise the actual manager using an opaque synthetic TS plugin.
+add_library(dvbstreamer5_ca_parallel_test_plugin SHARED tests/ca_parallel_test_plugin.cpp)
+target_include_directories(dvbstreamer5_ca_parallel_test_plugin PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(dvbstreamer5_ca_parallel_test_plugin PRIVATE pthread)
+set_target_properties(dvbstreamer5_ca_parallel_test_plugin PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ca-test-plugins")
+add_executable(dvbstreamer5_ca_parallel_test tests/test_ca_parallel.cpp src/CaBackend.cpp)
+target_include_directories(dvbstreamer5_ca_parallel_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(dvbstreamer5_ca_parallel_test PRIVATE
+    dvbstreamer5_jsoncpp dvbstreamer5_boost_headers pthread dl)
+add_dependencies(dvbstreamer5_ca_parallel_test dvbstreamer5_ca_parallel_test_plugin)
+add_test(NAME ca_parallel_sessions COMMAND dvbstreamer5_ca_parallel_test
+    $<TARGET_FILE:dvbstreamer5_ca_parallel_test_plugin>)
+set_tests_properties(ca_parallel_sessions PROPERTIES TIMEOUT 45)
+
 add_executable(DVBStreamer5
     src/main.cpp
     src/utils.cpp

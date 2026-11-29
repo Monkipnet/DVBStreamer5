@@ -27,7 +27,11 @@ enum dvbstreamer5_ca_backend_capability_v1 {
     DVBSTREAMER5_CA_CAP_MULTI_SERVICE       = 1u << 1, // several services can share one reader
     DVBSTREAMER5_CA_CAP_EMM_MANAGED         = 1u << 2, // backend handles subscription/EMM lifecycle internally
     DVBSTREAMER5_CA_CAP_ENTITLEMENT_STATUS  = 1u << 3, // status_json can report entitlement state
-    DVBSTREAMER5_CA_CAP_READER_RECONNECT    = 1u << 4  // backend can recover/reopen reader sessions
+    DVBSTREAMER5_CA_CAP_READER_RECONNECT    = 1u << 4, // backend can recover/reopen reader sessions
+    // Opt in only if process_ts for distinct services can run concurrently
+    // with each other and other-service reader/start/stop callbacks.
+    // Host drains same-service process_ts before stop_service.
+    DVBSTREAMER5_CA_CAP_PARALLEL_TS         = 1u << 5
 };
 
 enum dvbstreamer5_ca_backend_result_v1 {

@@ -366,6 +366,7 @@ jobs:
             dvbstreamer5_ticker_test \
             dvbstreamer5_docx_import_test \
             dvbstreamer5_source_pcr_config_test \
+            dvbstreamer5_ca_parallel_test \
             dvbstreamer5_vaapi_hrd_policy_test \
             dvbstreamer5_wisi_profile_policy_test \
             dvbstreamer5_wisi_profile_config_test

@@ -73,7 +73,20 @@ private:
         std::map<std::string, unsigned> readerRefs;
     };
 
+    // Accessed only under mutex_. Shared ownership distinguishes a stopped
+    // generation from a replacement using the same stream ID.
+    struct TransportGate {
+        bool busy = false;
+        bool closing = false;
+        std::condition_variable changed;
+    };
+
     struct ServiceSession {
+        std::shared_ptr<TransportGate> gate = std::make_shared<TransportGate>();
+        uint64_t transportWaitMaxUs = 0;
+        uint64_t transportRunMaxUs = 0;
+        uint64_t transportSlowWaits = 0;
+        uint64_t transportSlowCalls = 0;
         std::string streamId;
         std::string streamName;
         std::string readerKey;

@@ -2411,7 +2411,8 @@ static const dvbstreamer5_ca_backend_api_v1 api = {
     "newcamd",
     "Newcamd OSCAM Client",
     "Monk",
-    DVBSTREAMER5_CA_CAP_TS_INPLACE | DVBSTREAMER5_CA_CAP_MULTI_SERVICE,
+    DVBSTREAMER5_CA_CAP_TS_INPLACE | DVBSTREAMER5_CA_CAP_MULTI_SERVICE |
+    DVBSTREAMER5_CA_CAP_PARALLEL_TS,
     newcamd_create,
     newcamd_destroy,
     newcamd_open_reader,

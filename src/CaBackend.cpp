@@ -442,7 +442,7 @@ void CaBackendManager::stopService(const std::string& streamId) {
     ReaderIdentity identity;
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         auto found = sessions_.find(streamId);
         if (found == sessions_.end()) return;
         if (found->second.stopping) return;
@@ -453,6 +453,12 @@ void CaBackendManager::stopService(const std::string& streamId) {
         found->second.stopping = true;
         found->second.active = false;
         found->second.status = "STOPPING";
+        auto gate = found->second.gate;
+        gate->closing = true;
+        gate->changed.notify_all();
+        // Do not decrement reader refs or call stop_service until the active
+        // TS call finishes. Waiting releases the global manager mutex.
+        gate->changed.wait(lock, [&] { return !gate->busy; });
         session = found->second;
 
         LoadedBackend* backend = findBackendLocked(session.backendId);
@@ -534,9 +540,16 @@ void CaBackendManager::stopAll() {
 
 bool CaBackendManager::processTransport(const std::string& streamId, uint8_t* data, size_t size) {
     if (!data || size == 0) return true;
-    std::lock_guard<std::mutex> lock(mutex_);
+    using Clock = std::chrono::steady_clock;
+    const auto entered = Clock::now();
+    std::unique_lock<std::mutex> lock(mutex_);
     auto sessionIt = sessions_.find(streamId);
     if (sessionIt == sessions_.end()) return true;
+    auto gate = sessionIt->second.gate;
+    if (gate->closing) return true;
+    gate->changed.wait(lock, [&] { return !gate->busy || gate->closing; });
+    // A stop/restart may have removed this generation while we waited.
+    if (gate->closing) return true;
     ServiceSession& session = sessionIt->second;
     if (session.stopping) return true;
     ++session.calls;
@@ -555,11 +568,37 @@ bool CaBackendManager::processTransport(const std::string& streamId, uint8_t* da
     }
 
     dvbstreamer5_ca_ts_result_v1 result{};
-    const int rc = backend->api->process_ts(backend->instance, streamId.c_str(), data, size, &result);
+    const auto* api = backend->api;
+    void* const instance = backend->instance;
+    const bool parallel = (backend->capabilities & DVBSTREAMER5_CA_CAP_PARALLEL_TS) != 0;
+    gate->busy = true;
+    const auto started = Clock::now();
+    if (parallel) lock.unlock();
+    int rc = DVBSTREAMER5_CA_RESULT_ERROR;
+    try {
+        rc = api->process_ts(instance, streamId.c_str(), data, size, &result);
+    } catch (...) {
+        // The C ABI must not throw; still release the transport gate on error.
+    }
+    const auto finished = Clock::now();
+    if (parallel) lock.lock();
+    // The registered session pins the backend until stop drains this gate.
+    gate->busy = false;
+    gate->changed.notify_all();
+    const auto waitUs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(started - entered).count());
+    const auto runUs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(finished - started).count());
+    session.transportWaitMaxUs = std::max(session.transportWaitMaxUs, waitUs);
+    session.transportRunMaxUs = std::max(session.transportRunMaxUs, runUs);
+    if (waitUs > 25000) ++session.transportSlowWaits;
+    if (runUs > 25000) ++session.transportSlowCalls;
     session.packetsSeen += result.packets_seen;
     session.packetsChanged += result.packets_changed;
     session.packetsClear += result.packets_clear;
     session.packetsScrambled += result.packets_scrambled;
+    // Keep STOPPING visible while the stop thread drains the active call.
+    if (session.stopping) return rc != DVBSTREAMER5_CA_RESULT_ERROR;
     if (result.status[0]) session.status = result.status;
 
     if (rc == DVBSTREAMER5_CA_RESULT_OK) {
@@ -597,6 +636,7 @@ Json::Value CaBackendManager::backendToJsonLocked(const LoadedBackend& backend) 
     item["capabilities"] = Json::UInt(backend.capabilities);
     item["ts_inplace"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_TS_INPLACE) != 0;
     item["multi_service"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_MULTI_SERVICE) != 0;
+    item["parallel_ts"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_PARALLEL_TS) != 0;
     item["emm_managed"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_EMM_MANAGED) != 0;
     item["entitlement_status"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_ENTITLEMENT_STATUS) != 0;
     item["reader_reconnect"] = (backend.capabilities & DVBSTREAMER5_CA_CAP_READER_RECONNECT) != 0;
@@ -648,6 +688,10 @@ Json::Value CaBackendManager::streamState(const std::string& streamId) const {
     result["passthrough"] = session.passthrough;
     result["status"] = session.status;
     result["calls"] = Json::UInt64(session.calls);
+    result["transport_wait_max_us"] = Json::UInt64(session.transportWaitMaxUs);
+    result["transport_run_max_us"] = Json::UInt64(session.transportRunMaxUs);
+    result["transport_slow_waits"] = Json::UInt64(session.transportSlowWaits);
+    result["transport_slow_calls"] = Json::UInt64(session.transportSlowCalls);
     result["bytes"] = Json::UInt64(session.bytes);
     result["errors"] = Json::UInt64(session.errors);
     result["retries"] = Json::UInt64(session.retries);
