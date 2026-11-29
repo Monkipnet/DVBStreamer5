@@ -10,6 +10,9 @@ const api = fs.readFileSync('src/http/HttpServerTransport.inc','utf8');
 const ui = fs.readFileSync('src/http/HttpServerWebUi.inc','utf8');
 const script = actions.match(/R"restart\((.*?)\)restart"/s)?.[1];
 assert.ok(script);
+assert.ok(actions.includes('--timer-property=AccuracySec=100ms'));
+assert.ok(actions.includes('restartScript.replace(pos, 2, service)'));
+assert.ok(actions.includes('PROGRAM RESTART V640 REQUEST'));
 assert.ok(api.includes('res.set("X-DVBStreamer5-Generation", generation)'));
 assert.ok(api.includes('apiKeyAttempt ||'));
 // Execute the real helper shell logic with fake systemctl and timeout.
@@ -22,7 +25,7 @@ try {
   for (const unit of ['dvbstreamer5.service','dvbstreamer5@03.service']) {
     for (const fail of ['', 'enqueue', 'kill', 'stop']) {
       fs.writeFileSync(trace,'');
-      const command=script.replaceAll('/usr/bin/systemctl',fake);
+      const command=script.replaceAll('$1',unit).replaceAll('/usr/bin/systemctl',fake);
       const run=spawnSync('/bin/sh',['-c',command,'--',unit],{env:{...process.env,TRACE:trace,FAIL:fail}});
       const expected=['--no-block stop '+unit];
       if(fail!=='enqueue') expected.push('--kill-who=all --signal=SIGKILL kill '+unit,'stop '+unit);
@@ -33,19 +36,24 @@ try {
   }
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 const body = ui.slice(ui.indexOf('async function restartProgram() {'),ui.indexOf('function mptsConfigOnly('));
-async function check({post=true,change=true}={}) {
+async function check({post=true,change=true,networkError=false}={}) {
   let reloads=0,errors=0,reads=0;
   const button={disabled:false,textContent:'Restart'};
   const ctx={window:{confirm:()=>true,location:{reload:()=>++reloads}},
     document:{querySelector:()=>button},t:x=>x,caBackendUiText:(_r,e)=>e,
     AbortController, setTimeout:(fn,ms)=>{if(ms===500)fn();return 1;},clearTimeout:()=>{},
-    fetch:async()=>({ok:true,headers:{get:()=>++reads>1&&change?'new':'old'}}),
-    fetchJson:async()=>{if(!post)throw Error('503');return {result:'restarting',scheduled:true};},
-    uiError:()=>++errors,console:{warn:()=>{}}};
+    fetch:async(url,options)=>{
+      if(url==='/health')return {ok:true,headers:{get:()=>++reads>1&&change?'new':'old'}};
+      assert.equal(url,'/api/restart-program');
+      assert.equal(options.headers['X-Requested-With'],'DVBStreamer5');
+      if(networkError)throw Error('connection closed');
+      return {ok:post,status:post?200:503,json:async()=>post?{result:'restarting',scheduled:true}:{error:'systemd-run failed'}};
+    },
+    uiError:message=>{++errors;if(!post&&!networkError)assert.ok(message.includes('HTTP 503: systemd-run failed'));},console:{warn:()=>{}}};
   vm.createContext(ctx);vm.runInContext(body,ctx);await ctx.restartProgram();
-  assert.equal(reloads,post&&change?1:0);
-  assert.equal(errors,post&&change?0:1);
+  assert.equal(reloads,(post||networkError)&&change?1:0);
+  assert.equal(errors,(post||networkError)&&change?0:1);
   assert.equal(button.disabled,false);
 }
-(async()=>{await check();await check({post:false});await check({change:false});
+(async()=>{await check();await check({post:false});await check({change:false});await check({networkError:true});await check({networkError:true,change:false});
 console.log('PASS V639 scoped forced restart, stop barrier and browser process verification');})().catch(e=>{console.error(e);process.exitCode=1;});

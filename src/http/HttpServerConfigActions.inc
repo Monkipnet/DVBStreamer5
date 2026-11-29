@@ -1166,20 +1166,29 @@ bool HttpServer::handleRestartProgram(std::string* error) {
     // instance; never kill after a restart job could have started it.
     // If a task is stuck in uninterruptible kernel I/O, fail the helper
     // after 15s rather than starting a second copy alongside the old one.
-    const std::string restartScript = R"restart(/usr/bin/systemctl --no-block stop "$1" && { /usr/bin/systemctl --kill-who=all --signal=SIGKILL kill "$1" || :; } && /usr/bin/timeout 15s /usr/bin/systemctl stop "$1" && /usr/bin/systemctl --no-block start "$1")restart";
+    std::string restartScript = R"restart(/usr/bin/systemctl --no-block stop "$1" && { /usr/bin/systemctl --kill-who=all --signal=SIGKILL kill "$1" || :; } && /usr/bin/timeout 15s /usr/bin/systemctl stop "$1" && /usr/bin/systemctl --no-block start "$1")restart";
+    // V640: expand only the server-validated unit name here. No shell dollar
+    // parameters are passed through systemd's ExecStart expansion layer.
+    for (std::size_t pos = restartScript.find("$1"); pos != std::string::npos;
+         pos = restartScript.find("$1", pos + service.size()))
+        restartScript.replace(pos, 2, service);
+    std::cerr << "PROGRAM RESTART V640 REQUEST service=" << service
+              << " unit=dvbstreamer5-panel-restart-" << nonce << std::endl;
     const std::string command =
         "/usr/bin/systemd-run --quiet --no-block --on-active=2s "
+        "--timer-property=AccuracySec=100ms "
         "--unit=dvbstreamer5-panel-restart-" + std::to_string(nonce) +
-        " /bin/sh -c '" + restartScript + "' -- " + service;
+        " /bin/sh -c '" + restartScript + "'";
     const int rc = std::system(command.c_str());
     if (rc != 0) {
-        std::cerr << "PROGRAM RESTART V639 FAILED"
+        std::cerr << "PROGRAM RESTART V640 FAILED"
                   << " action=schedule-independent-systemd-timer"
                   << " rc=" << rc << std::endl;
-        if (error) *error = "Unable to schedule independent systemd restart (check journalctl and systemd-run)";
+        if (error) *error = "systemd-run failed (status " + std::to_string(rc) +
+            "); check PROGRAM RESTART in the service log";
         return false;
     }
-    std::cerr << "PROGRAM RESTART V639 SCHEDULED"
+    std::cerr << "PROGRAM RESTART V640 SCHEDULED"
               << " action=independent-forced-stop-start"
               << " delay_s=2 service=" << service
               << " unit=dvbstreamer5-panel-restart-" << nonce

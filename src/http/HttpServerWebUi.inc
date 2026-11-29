@@ -8329,10 +8329,33 @@ async function restartProgram() {
   };
   try {
     const previous = await generation();
-    if (!previous) throw new Error('Missing process generation');
-    const result = await fetchJson('/api/restart-program', {method:'POST', cache:'no-store'}, 10000);
-    if (result.result !== 'restarting' || result.scheduled !== true)
-      throw new Error(result.error || 'Restart not scheduled');
+    if (!previous) throw new Error(caBackendUiText(
+      'Не получен идентификатор процесса (/health).',
+      'Missing process generation (/health).',
+      'Nedostaje identifikator procesa (/health).',
+      'Prozesskennung fehlt (/health).'));
+    // The security policy requires this header for cookie-authenticated
+    // requests without Origin. Keep cross-site and admin checks unchanged.
+    let response = null;
+    const postController = new AbortController();
+    const postTimer = setTimeout(() => postController.abort(), 10000);
+    try {
+      response = await fetch('/api/restart-program', {
+        method:'POST', cache:'no-store',
+        headers:{'X-Requested-With':'DVBStreamer5'}, signal:postController.signal
+      });
+    } catch (_) {
+      // Delivery is uncertain: the old service could have disappeared.
+      // Do not send a second restart request; verify the new generation.
+    } finally {
+      clearTimeout(postTimer);
+    }
+    if (response) {
+      let result = null;
+      try { result = await response.json(); } catch (_) {}
+      if (!response.ok || (result && (result.result !== 'restarting' || result.scheduled !== true)))
+        throw new Error('HTTP ' + response.status + (result?.error ? ': ' + result.error : ''));
+    }
     for (let attempt = 0; attempt < 60; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 500));
       let current = null;
@@ -8342,13 +8365,18 @@ async function restartProgram() {
         return;
       }
     }
-    throw new Error('New process not confirmed');
+    throw new Error(caBackendUiText(
+      'Новый процесс не обнаружен через /health.',
+      'New process not detected via /health.',
+      'Novi proces nije otkriven putem /health.',
+      'Kein neuer Prozess über /health erkannt.'));
   } catch (error) {
     uiError(caBackendUiText(
       'Перезапуск не подтверждён. Проверьте состояние службы.',
       'Restart not confirmed. Check the service status.',
       'Ponovno pokretanje nije potvrđeno. Provjerite stanje servisa.',
-      'Neustart nicht bestätigt. Prüfen Sie den Dienststatus.'));
+      'Neustart nicht bestätigt. Prüfen Sie den Dienststatus.') +
+      ' ' + String(error?.message || error));
     console.warn('Program restart:', error);
   } finally {
     if (button) { button.disabled = false; button.textContent = oldText; }
