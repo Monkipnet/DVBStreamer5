@@ -1,0 +1,7 @@
+# V643: scoped, temporary exception for a misattributed vendored C++ finding.
+# CVE affects Phusion Passenger's HTTP parser, not Boost 1.92.
+# Review on any change to the vendored Boost tree and before expiry.
+[[IgnoredVulns]]
+id = "CVE-2025-26803"
+effectiveUntil = 2027-03-01
+reason = "OSV vendored C++ misattribution to third_party/boost (Boost 1.92); affected Phusion Passenger HTTP parser is not present. See docs/V10_8_643_OSV_BOOST.md."

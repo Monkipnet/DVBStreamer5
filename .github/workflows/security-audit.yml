@@ -51,6 +51,27 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Verify scoped Boost CVE exception still matches reviewed source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime
+          import pathlib
+          import tomllib
+          path = pathlib.Path("third_party/boost/osv-scanner.toml")
+          config = tomllib.loads(path.read_text())
+          assert set(config) == {"IgnoredVulns"}, config
+          entries = config["IgnoredVulns"]
+          assert len(entries) == 1 and entries[0]["id"] == "CVE-2025-26803"
+          assert entries[0]["reason"]
+          assert entries[0]["effectiveUntil"] == datetime.date(2027, 3, 1)
+          assert datetime.date.today() < entries[0]["effectiveUntil"], "Review expired Boost CVE exception"
+          PY
+          original_tree=$(git ls-tree HEAD:third_party/boost | awk -F '\t' '$2 != "osv-scanner.toml"' | git mktree)
+          test "$original_tree" = "4d9a8d3d0c42d77f534355856128a15abda9006b" || {
+            echo "Boost source changed: review CVE exception before updating tree pin"
+            exit 1
+          }
       - name: Install minimal C++ header dependency
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev
       - name: Compile and run policy emulator with UBSan/ASan
