@@ -1466,7 +1466,14 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 res.set(http::field::content_type, "application/json");
                 res.body() = qualityHistory(target);
             } else if (target == "/health") {
+                // Opaque per-process generation; keep the existing health body
+                // for external probes. The panel must see a different process,
+                // not merely a brief network failure or a reload of the old one.
+                static const auto generation = std::to_string(
+                    std::chrono::steady_clock::now().time_since_epoch().count());
                 res.set(http::field::content_type, "text/plain");
+                res.set(http::field::cache_control, "no-store");
+                res.set("X-DVBStreamer5-Generation", generation);
                 res.body() = "Healthy";
             } else {
                 res.result(http::status::not_found);

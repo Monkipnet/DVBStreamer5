@@ -8306,39 +8306,53 @@ async function uninstallThisInstance(){
   }
 }
 async function restartProgram() {
-  if (!window.confirm(t('restartConfirm'))) return;
+  if (!window.confirm(caBackendUiText(
+    'Принудительно перезапустить эту копию DVBStreamer5? Все её потоки будут прерваны.',
+    'Force restart this DVBStreamer5 instance? All its streams will be interrupted.',
+    'Prisilno ponovno pokrenuti ovu instancu DVBStreamer5? Svi njezini tokovi bit će prekinuti.',
+    'Diese DVBStreamer5-Instanz zwangsweise neu starten? Alle ihre Streams werden unterbrochen.'))) return;
   const button = document.querySelector('.restart-button');
+  const oldText = button?.textContent;
   if (button) {
     button.disabled = true;
     button.textContent = t('restarting');
   }
-  try {
-    await fetch('/api/restart-program', {method:'POST', cache:'no-store'});
-  } catch (_) {
-    // The old process may disappear while the response is in flight.
-  }
-
-  let sawOffline = false;
-  for (let attempt = 0; attempt < 60; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 500));
+  const generation = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 900);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 900);
-      const response = await fetch('/health?restart=' + Date.now(), {
-        cache:'no-store', signal:controller.signal
-      });
-      clearTimeout(timeout);
-      if (response.ok && sawOffline) {
+      const response = await fetch('/health', {cache:'no-store', signal:controller.signal});
+      return response.ok ? response.headers.get('X-DVBStreamer5-Generation') : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    const previous = await generation();
+    if (!previous) throw new Error('Missing process generation');
+    const result = await fetchJson('/api/restart-program', {method:'POST', cache:'no-store'}, 10000);
+    if (result.result !== 'restarting' || result.scheduled !== true)
+      throw new Error(result.error || 'Restart not scheduled');
+    for (let attempt = 0; attempt < 60; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      let current = null;
+      try { current = await generation(); } catch (_) {}
+      if (current && current !== previous) {
         window.location.reload();
         return;
       }
-    } catch (_) {
-      sawOffline = true;
     }
+    throw new Error('New process not confirmed');
+  } catch (error) {
+    uiError(caBackendUiText(
+      'Перезапуск не подтверждён. Проверьте состояние службы.',
+      'Restart not confirmed. Check the service status.',
+      'Ponovno pokretanje nije potvrđeno. Provjerite stanje servisa.',
+      'Neustart nicht bestätigt. Prüfen Sie den Dienststatus.'));
+    console.warn('Program restart:', error);
+  } finally {
+    if (button) { button.disabled = false; button.textContent = oldText; }
   }
-  // Fallback for an extremely fast local restart where the polling interval
-  // never observed the short offline window.
-  window.location.reload();
 }
 function mptsConfigOnly(output) {
   return {

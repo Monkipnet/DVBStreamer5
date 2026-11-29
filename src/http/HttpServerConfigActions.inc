@@ -1160,20 +1160,27 @@ bool HttpServer::handleRestartProgram(std::string* error) {
     }
     const std::string service = instanceId.empty()
         ? "dvbstreamer5.service" : "dvbstreamer5@" + instanceId + ".service";
+    // V639: first enqueue STOP to suppress Restart=on-failure. Kill only
+    // this unit's cgroup, not every DVBStreamer5 process on the server.
+    // A separate synchronous stop is the barrier before starting a new
+    // instance; never kill after a restart job could have started it.
+    // If a task is stuck in uninterruptible kernel I/O, fail the helper
+    // after 15s rather than starting a second copy alongside the old one.
+    const std::string restartScript = R"restart(/usr/bin/systemctl --no-block stop "$1" && { /usr/bin/systemctl --kill-who=all --signal=SIGKILL kill "$1" || :; } && /usr/bin/timeout 15s /usr/bin/systemctl stop "$1" && /usr/bin/systemctl --no-block start "$1")restart";
     const std::string command =
         "/usr/bin/systemd-run --quiet --no-block --on-active=2s "
         "--unit=dvbstreamer5-panel-restart-" + std::to_string(nonce) +
-        " /usr/bin/systemctl --no-block restart " + service;
+        " /bin/sh -c '" + restartScript + "' -- " + service;
     const int rc = std::system(command.c_str());
     if (rc != 0) {
-        std::cerr << "PROGRAM RESTART V531 FAILED"
+        std::cerr << "PROGRAM RESTART V639 FAILED"
                   << " action=schedule-independent-systemd-timer"
                   << " rc=" << rc << std::endl;
         if (error) *error = "Unable to schedule independent systemd restart (check journalctl and systemd-run)";
         return false;
     }
-    std::cerr << "PROGRAM RESTART V531 SCHEDULED"
-              << " action=independent-systemd-timer"
+    std::cerr << "PROGRAM RESTART V639 SCHEDULED"
+              << " action=independent-forced-stop-start"
               << " delay_s=2 service=" << service
               << " unit=dvbstreamer5-panel-restart-" << nonce
               << std::endl;

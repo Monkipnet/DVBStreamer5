@@ -274,6 +274,7 @@ jobs:
           node tests/web/test_ondemand_viewer_v529.js
           node tests/web/test_ondemand_hls_prefill_v530.js
           node tests/web/test_restart_ondemand_v531.js
+          node tests/web/test_force_program_restart_v639.js
           node tests/web/test_runtime_recovery_v552.js
 
       - name: Verify per-channel WISI Chameleon encoder profile UI
@@ -406,6 +407,7 @@ jobs:
           node tests/web/test_ondemand_viewer_v529.js
           node tests/web/test_ondemand_hls_prefill_v530.js
           node tests/web/test_restart_ondemand_v531.js
+          node tests/web/test_force_program_restart_v639.js
           node tests/web/test_runtime_recovery_v552.js
           node tests/web/test_pcr_cpu_optimization_ui.js
           node tests/web/test_cbr_profile_ui.js
