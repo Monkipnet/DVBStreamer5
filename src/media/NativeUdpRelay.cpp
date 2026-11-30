@@ -6,6 +6,8 @@
 
 #include "NativeHttpClient.h"
 #include "media/CbrTsPacer.h"
+#include "media/SteadyWarningGate.h"
+#include <sstream>
 #include "media/IpCbrSourceClockPolicy.h"
 #include "media/WisiCbrOutputWorker.h"
 #include "media/PcrVbrUdpOutputWorker.h"
@@ -1170,6 +1172,7 @@ void NativeUdpRelay::run() {
     std::mutex observedCbrMutex;
     std::condition_variable observedCbrCondition;
     bool observedCbrStop = false;
+    dvbstreamer5::media::SteadyWarningGate observedCbrWarningGate;
     std::thread observedCbrWorker;
 
     if (config_.paceObservedTransport && config_.targetBitrate > 0 &&
@@ -1213,9 +1216,12 @@ void NativeUdpRelay::run() {
             observedCbrWorker = std::thread([&, observerStartupBuffer] {
                 bool startupBuffered = observerStartupBuffer.count() == 0;
                 auto firstReadyAt = std::chrono::steady_clock::time_point{};
+                dvbstreamer5::media::SteadyWarningGate reanchorWarningGate;
+                std::uint64_t reportedReanchors = 0;
                 while (true) {
                     dvbstreamer5::media::mpegts::CbrDatagram cbrDatagram;
                     bool ready = false;
+                    std::uint64_t reportCount = 0, reportUs = 0;
                     {
                         std::unique_lock<std::mutex> lock(observedCbrMutex);
                         observedCbrCondition.wait(lock, [&] {
@@ -1250,8 +1256,21 @@ void NativeUdpRelay::run() {
                         }
                         if (observedCbrStop) break;
 
-                        ready = observedCbrPacer->nextDatagram(
-                            std::chrono::steady_clock::now(), cbrDatagram);
+                        const auto now = std::chrono::steady_clock::now();
+                        ready = observedCbrPacer->nextDatagram(now, cbrDatagram);
+                        const auto resets = observedCbrPacer->observerLateReanchors();
+                        if (resets != reportedReanchors && reanchorWarningGate.allow(now)) {
+                            reportedReanchors = reportCount = resets;
+                            reportUs = observedCbrPacer->observerLateReanchorUs();
+                        }
+                    }
+                    if (reportCount != 0) {
+                        std::ostringstream message;
+                        message << "NATIVE OBSERVED CBR LATE REANCHOR"
+                                << " stream_id=" << config_.streamId
+                                << " count=" << reportCount
+                                << " total_late_us=" << reportUs << '\n';
+                        std::cerr << message.str();
                     }
                     if (!ready) continue;
 
@@ -1323,30 +1342,32 @@ void NativeUdpRelay::run() {
                 // can drain; never discard TS/PCR/PES packets to hide overload.
                 for (const auto& packet : observedPackets) {
                     auto waitedSince = std::chrono::steady_clock::time_point{};
-                    auto lastWarning = std::chrono::steady_clock::time_point{};
                     while (!observedCbrPacer->canEnqueue(packet)) {
                         if (!running_.load(std::memory_order_acquire) ||
                             observedCbrStop) return false;
                         const auto now = std::chrono::steady_clock::now();
                         if (waitedSince == std::chrono::steady_clock::time_point{})
                             waitedSince = now;
-                        if (lastWarning == std::chrono::steady_clock::time_point{} ||
-                            now - lastWarning >= std::chrono::seconds(5)) {
-                            lastWarning = now;
-                            std::cerr << "NATIVE OBSERVED CBR BACKPRESSURE"
-                                      << " stream_id=" << config_.streamId
-                                      << " queued_bytes=" << observedCbrPacer->queuedBytes()
-                                      << " limit_bytes="
-                                      << dvbstreamer5::media::mpegts::CbrTsPacer::maximumQueuedBytes()
-                                      << " target_kbps="
-                                      << observedCbrPacer->targetBitrate() / 1000ULL
-                                      << " measured_useful_kbps="
-                                      << observedCbrPacer->sourcePayloadBitrate() / 1000ULL
-                                      << " wait_ms="
-                                      << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                          now - waitedSince).count()
-                                      << " action=producer_wait_not_tile_stop"
-                                      << std::endl;
+                        if (observedCbrWarningGate.allow(now)) {
+                            const auto queued = observedCbrPacer->queuedBytes();
+                            const auto target = observedCbrPacer->targetBitrate();
+                            const auto useful = observedCbrPacer->sourcePayloadBitrate();
+                            const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now - waitedSince).count();
+                            lock.unlock();
+                            std::ostringstream message;
+                            message << "NATIVE OBSERVED CBR BACKPRESSURE"
+                                    << " stream_id=" << config_.streamId
+                                    << " queued_bytes=" << queued
+                                    << " limit_bytes="
+                                    << dvbstreamer5::media::mpegts::CbrTsPacer::maximumQueuedBytes()
+                                    << " target_kbps=" << target / 1000ULL
+                                    << " measured_useful_kbps=" << useful / 1000ULL
+                                    << " wait_ms=" << waited
+                                    << " action=producer_wait_not_tile_stop\n";
+                            std::cerr << message.str();
+                            lock.lock();
+                            continue; // Recheck stop and capacity after releasing the mutex.
                         }
                         observedCbrCondition.wait_for(
                             lock, std::chrono::milliseconds(20));

@@ -62,6 +62,11 @@ jobs:
           /tmp/dvb-dvr-buffer-v617
           python3 tests/test_dvb_dvr_buffer_v617.py
 
+      - name: Emulate V647 warning rate limit
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_steady_warning_gate_v647.cpp -o /tmp/warning-gate-v647
+          /tmp/warning-gate-v647
+
       - name: Emulate V646 absent reply half
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_ordinary_reply_v646.cpp -o /tmp/ordinary-reply-v646
@@ -385,6 +390,7 @@ jobs:
             dvbstreamer5_input_diag_test \
             dvbstreamer5_cw_generation_test \
             dvbstreamer5_ordinary_reply_test \
+            dvbstreamer5_warning_gate_test \
             dvbstreamer5_vaapi_hrd_policy_test \
             dvbstreamer5_wisi_profile_policy_test \
             dvbstreamer5_wisi_profile_config_test

@@ -185,6 +185,9 @@ bool CbrTsPacer::nextDatagram(
     // after a real stall to avoid a large catch-up burst.
     constexpr auto kMaximumObserverCatchup = std::chrono::milliseconds(80);
     if (now - nextDeadline_ > kMaximumObserverCatchup) {
+        ++observerLateReanchors_;
+        observerLateReanchorUs_ += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(now - nextDeadline_).count());
         nextDeadline_ = now;
         pacingRemainder_ = 0;
     }

@@ -50,6 +50,8 @@ public:
     bool started() const noexcept;
     bool timingLocked() const noexcept;
     std::chrono::steady_clock::time_point nextDeadline() const noexcept;
+    std::uint64_t observerLateReanchors() const noexcept { return observerLateReanchors_; }
+    std::uint64_t observerLateReanchorUs() const noexcept { return observerLateReanchorUs_; }
     std::uint64_t targetBitrate() const noexcept;
     std::uint64_t sourcePayloadBitrate() const noexcept;
     std::uint64_t usefulPaceBitrate() const noexcept;
@@ -209,6 +211,8 @@ private:
     // separate physical clock in V172.
     std::chrono::steady_clock::time_point nextDeadline_ {};
     std::uint64_t pacingRemainder_ = 0;
+    std::uint64_t observerLateReanchors_ = 0;
+    std::uint64_t observerLateReanchorUs_ = 0;
 
     std::uint64_t usefulToken_ = 0;
     std::uint8_t nullContinuityCounter_ = 0;
