@@ -197,7 +197,78 @@ static void observerBoundedRecovery() {
     }
 }
 
+
+static void observerAdaptiveTimeline() {
+    // The regular zero-buffer observer stays byte-identical with a small
+    // queue. There is no startup sleep and no mandatory new reservoir.
+    CbrTsPacer regular(4500799ULL), adaptive(4500799ULL, false, false, true);
+    const auto epoch = Clock::time_point(std::chrono::seconds(1));
+    for (unsigned i = 0; i < 160; ++i) {
+        auto p = packet(i, kHz + i * 54000ULL, i % 10 == 0);
+        const auto now = epoch + std::chrono::milliseconds(i * 2);
+        require(regular.enqueueAt(p,now) && adaptive.enqueueAt(p,now), "low queue enqueue");
+    }
+    for (unsigned i = 0; i < 200; ++i) {
+        CbrDatagram a,b;
+        const auto now = epoch + std::chrono::milliseconds(400 + i * 3);
+        require(regular.emitDatagram(now,a) && adaptive.emitDatagram(now,b), "low queue emit");
+        require(a == b && !adaptive.observerTimelineActive(), "healthy SD observer changed");
+    }
+
+    // HD observer: one second of queued VBR media models accumulated debt,
+    // not an extra startup buffer configured in production. Alternate rates
+    // well below the physical CBR capacity. Preserve every source TS packet.
+    constexpr std::uint64_t rate = 6500000ULL;
+    CbrTsPacer hd(rate + 799ULL, false, false, true);
+    std::deque<Packet> expected;
+    std::uint64_t inputNs=0, nextPcr=0, index=0, slots=0, sent=0;
+    std::uint64_t firstTicks=0, firstSlot=0, pcrCount=0;
+    std::size_t maxQueue=0;
+    long double minPhase=1e9L, maxPhase=-1e9L;
+    for (std::uint64_t d=0;;++d) {
+        const auto elapsed = d * 1316ULL * 8ULL * 1000000000ULL / rate;
+        if (elapsed > 120000000000ULL) break;
+        const auto wall = 1000000000ULL + elapsed;
+        while (inputNs <= wall) {
+            const auto usefulRate = ((inputNs / 15000000000ULL) & 1ULL)
+                ? 5900000ULL : 4200000ULL;
+            const bool withPcr = inputNs >= nextPcr;
+            auto p = packet(index++, (kWrap - kHz + inputNs * kHz / 1000000000ULL) % kWrap, withPcr);
+            require(hd.enqueueAt(p,epoch + std::chrono::nanoseconds(inputNs)), "HD observer queue overflow");
+            expected.push_back(p);
+            if (withPcr) nextPcr = inputNs + 20000000ULL;
+            inputNs += 188ULL * 8ULL * 1000000000ULL / usefulRate;
+        }
+        maxQueue = std::max(maxQueue,hd.queuedBytes());
+        if (d == 0) hd.reanchorDeadline(epoch + std::chrono::nanoseconds(wall));
+        CbrDatagram out;
+        require(hd.nextDatagram(hd.nextDeadline(),out), "HD observer missing physical slot");
+        require(hd.observerTimelineActive(), "HD observer did not activate PCR lookahead");
+        for (const auto& p : out) {
+            const auto slot = slots++;
+            if (CbrTsPacer::sourcePacketIsNull(p)) continue;
+            require(!expected.empty() && p == expected.front(), "HD source TS bytes/order changed");
+            expected.pop_front(); ++sent;
+            if ((p[3] & 0x20U) == 0) continue;
+            const auto ticks = readPcr(p);
+            if (pcrCount++ == 0) {firstTicks=ticks;firstSlot=slot;}
+            const auto delta = (ticks + kWrap - firstTicks) % kWrap;
+            const auto phase = (static_cast<long double>(slot-firstSlot)*188ULL*8ULL/rate -
+                static_cast<long double>(delta)/kHz)*1000.0L;
+            minPhase=std::min(minPhase,phase); maxPhase=std::max(maxPhase,phase);
+        }
+    }
+    require(sent > 300000 && pcrCount > 5000, "HD fixture insufficient coverage");
+    require(maxQueue < 2U*1024U*1024U, "HD observer reservoir grew unexpectedly");
+    require(maxPhase-minPhase < 0.24L, "HD source PCR phase exceeds one TS slot");
+    require(hd.sourceOverTargetWindows()==0, "HD fixture exceeds target");
+    require(hd.observerLateReanchors()==0, "HD physical schedule changed");
+    std::cout << "Adaptive HD observer: queue peak " << maxQueue
+              << " bytes, PCR phase span " << static_cast<double>(maxPhase-minPhase) << " ms\n";
+}
+
 int main() {
+    observerAdaptiveTimeline();
     observerBoundedRecovery();
     observerLateWakeups();
     legacyAndFallback();

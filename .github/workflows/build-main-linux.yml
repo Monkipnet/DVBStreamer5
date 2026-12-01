@@ -66,6 +66,10 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
+      - name: V650 adaptive observer PCR regression
+        run: |
+          c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
+          /tmp/observer-pcr-v650
 
       - name: Emulate V648 bounded observer recovery
         run: |

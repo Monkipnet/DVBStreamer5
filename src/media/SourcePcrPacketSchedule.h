@@ -46,9 +46,17 @@ public:
 
     bool ready() const noexcept { return intervalPackets_ != 0; }
 
-    bool due(std::uint64_t index, std::uint64_t slot, std::uint64_t bitrate) {
+    bool hasLookahead(std::uint64_t index) const noexcept {
+        return ready() && anchors_.size() > 1 && anchors_.back().index > index;
+    }
+
+    void discardBefore(std::uint64_t index) noexcept {
         while (anchors_.size() > 2 && index >= anchors_[1].index)
             anchors_.pop_front();
+    }
+
+    bool due(std::uint64_t index, std::uint64_t slot, std::uint64_t bitrate) {
+        discardBefore(index);
         const auto& left = anchors_.front();
         auto ticks = intervalTicks_;
         auto packets = intervalPackets_;

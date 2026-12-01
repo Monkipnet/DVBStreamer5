@@ -27,11 +27,13 @@ constexpr std::uint64_t kControllerStepDivisor = 400ULL;   // legacy fixed-CBR o
 } // namespace
 
 CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
-                       bool smoothOutputPcr)
+                       bool smoothOutputPcr, bool adaptiveObserverTimeline)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
       outputPcrSmoothing_(smoothOutputPcr && sourceTimelinePacing_),
+      adaptiveObserverTimeline_(adaptiveObserverTimeline && sourcePllMode_ &&
+          !sourceTimelinePacing_ && targetBitrate % 1000ULL != 809ULL),
       wisiReservoirAssist_(targetBitrate % 1000ULL == 809ULL),
       targetBitrate_(std::clamp(
           decodeTargetBitrate(targetBitrate), kMinimumBitrate, kMaximumBitrate)) {
@@ -81,6 +83,16 @@ bool CbrTsPacer::emitDatagram(
 
     updateUsefulPace(now);
 
+    // Do not add a startup delay to healthy observers. If the legacy averaged
+    // useful rate accumulates half a second of media, use the real PCR bracket
+    // of the oldest queued packet instead. Anchor exactly once at the current
+    // output slot; keep the fixed physical clock and all packet bytes intact.
+    if (adaptiveObserverTimeline_ && !observerTimelineActive_ &&
+        sourcePayloadBitrate_ > 0 && bufferedMediaMilliseconds() >= 500ULL &&
+        sourceSchedule_.hasLookahead(emittedUsefulPackets_)) {
+        observerTimelineActive_ = true;
+    }
+
     std::uint64_t pace = usefulPaceBitrate_;
     if (pace == 0) {
         const std::uint64_t measured = sourcePayloadBitrate_ > 0
@@ -122,7 +134,8 @@ bool CbrTsPacer::emitDatagram(
                 continue;
             }
         }
-        const bool scheduled = sourceTimelinePacing_ && sourceSchedule_.ready();
+        const bool scheduled = (sourceTimelinePacing_ || observerTimelineActive_) &&
+            sourceSchedule_.ready();
         bool emitUseful = false;
         if (scheduled) {
             emitUseful = !queuedPackets_.empty() && sourceSchedule_.due(
@@ -166,6 +179,9 @@ bool CbrTsPacer::emitDatagram(
         ++outputSlotCounter_;
     }
 
+    // Retain the PCR bracket of the next packet, not hours of already emitted
+    // anchors when the observer has not needed to activate precise pacing.
+    if (adaptiveObserverTimeline_) sourceSchedule_.discardBefore(emittedUsefulPackets_);
     return true;
 }
 
@@ -332,7 +348,7 @@ void CbrTsPacer::observeSourcePcr(const Packet& packet) noexcept {
         return;
     }
 
-    if (sourceTimelinePacing_)
+    if (sourceTimelinePacing_ || adaptiveObserverTimeline_)
         sourceSchedule_.observe(totalUsefulPackets_ - 1ULL, pcrTicks, discontinuity);
 
     if (!havePreviousSourcePcr_ || discontinuity) {

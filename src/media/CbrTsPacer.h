@@ -27,7 +27,8 @@ using CbrDatagram = std::array<Packet, kPacketsPerCbrDatagram>;
 class CbrTsPacer {
 public:
     explicit CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing = false,
-                        bool smoothOutputPcr = false);
+                        bool smoothOutputPcr = false,
+                        bool adaptiveObserverTimeline = false);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -70,6 +71,7 @@ public:
     bool sourcePllMode() const noexcept { return sourcePllMode_; }
     bool sourceTimelinePacing() const noexcept { return sourceTimelinePacing_; }
     bool outputPcrSmoothing() const noexcept { return outputPcrSmoothing_; }
+    bool observerTimelineActive() const noexcept { return observerTimelineActive_; }
     std::uint64_t clockOnlyPcrPackets() const noexcept {
         return clockOnlyPcrPackets_;
     }
@@ -204,6 +206,9 @@ private:
     // Enables output-slot PCR and 20-ms PCR-only adaptation packets, without
     // touching the original MPEG-TS packet data or PES payload.
     const bool outputPcrSmoothing_;
+    // V650: observer-only adaptive PCR lookahead, initially legacy rate pacing.
+    const bool adaptiveObserverTimeline_;
+    bool observerTimelineActive_ = false;
     SourcePcrPacketSchedule sourceSchedule_;
     std::uint64_t emittedUsefulPackets_ = 0;
     // V299 opt-in WISI-only reservoir assist (+809); not used by HTTP observers.

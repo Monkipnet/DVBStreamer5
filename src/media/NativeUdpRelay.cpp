@@ -1174,6 +1174,7 @@ void NativeUdpRelay::run() {
     bool observedCbrStop = false;
     dvbstreamer5::media::SteadyWarningGate observedCbrWarningGate;
     std::thread observedCbrWorker;
+    bool observedTimelineReported = false;
 
     if (config_.paceObservedTransport && config_.targetBitrate > 0 &&
         !shareObservedCbrWithUdpOutput) {
@@ -1188,7 +1189,8 @@ void NativeUdpRelay::run() {
                 std::make_unique<dvbstreamer5::media::mpegts::CbrTsPacer>(
                     config_.targetBitrate % 1000ULL == 0ULL
                         ? config_.targetBitrate + 799ULL
-                        : config_.targetBitrate);
+                        : config_.targetBitrate,
+                    false, false, !config_.transcodedTransport);
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing per-tile CBR buffer control
@@ -1348,7 +1350,11 @@ void NativeUdpRelay::run() {
 
         if (observedCbrPacer) {
             bool wakeForStart = false;
+            bool reportTimeline = false;
+            std::size_t timelineBytes = 0;
+            std::uint64_t timelineMs = 0;
             {
+
                 std::unique_lock<std::mutex> lock(observedCbrMutex);
                 const bool wasStarted = observedCbrPacer->started();
                 // V533: a short encoder burst may fill the 8-MiB CBR
@@ -1368,6 +1374,9 @@ void NativeUdpRelay::run() {
                             const auto queued = observedCbrPacer->queuedBytes();
                             const auto target = observedCbrPacer->targetBitrate();
                             const auto useful = observedCbrPacer->sourcePayloadBitrate();
+                            const auto pace = observedCbrPacer->usefulPaceBitrate();
+                            const auto overTarget = observedCbrPacer->sourceOverTargetWindows();
+                            const auto timeline = observedCbrPacer->observerTimelineActive();
                             const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 now - waitedSince).count();
                             lock.unlock();
@@ -1379,6 +1388,9 @@ void NativeUdpRelay::run() {
                                     << dvbstreamer5::media::mpegts::CbrTsPacer::maximumQueuedBytes()
                                     << " target_kbps=" << target / 1000ULL
                                     << " measured_useful_kbps=" << useful / 1000ULL
+                                    << " paced_useful_kbps=" << pace / 1000ULL
+                                    << " source_over_target_windows=" << overTarget
+                                    << " pcr_timeline=" << (timeline ? 1 : 0)
                                     << " wait_ms=" << waited
                                     << " action=producer_wait_not_tile_stop\n";
                             std::cerr << message.str();
@@ -1405,8 +1417,22 @@ void NativeUdpRelay::run() {
                 // early, creating avoidable futex/scheduler churn. The first
                 // successful enqueue still wakes the worker immediately.
                 wakeForStart = !wasStarted && observedCbrPacer->started();
+                if (!observedTimelineReported && observedCbrPacer->observerTimelineActive()) {
+                    observedTimelineReported = reportTimeline = true;
+                    timelineBytes = observedCbrPacer->queuedBytes();
+                    timelineMs = observedCbrPacer->bufferedMediaMilliseconds();
+                }
             }
             if (wakeForStart) observedCbrCondition.notify_one();
+            // Report from the input producer, never the deadline worker or a held queue mutex.
+            if (reportTimeline) {
+                std::ostringstream message;
+                message << "NATIVE OBSERVED CBR PCR TIMELINE stream_id=" << config_.streamId
+                        << " queued_bytes=" << timelineBytes
+                        << " buffered_ms=" << timelineMs
+                        << " action=source_pcr_bracket\n";
+                std::cerr << message.str();
+            }
             return true;
         }
 
