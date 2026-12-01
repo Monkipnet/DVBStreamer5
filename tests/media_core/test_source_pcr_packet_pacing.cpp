@@ -174,7 +174,31 @@ static void observerLateWakeups() {
             "observer stall caused an unbounded catch-up burst");
 }
 
+static void observerBoundedRecovery() {
+    for (const auto rate : {4500799ULL, 6500799ULL}) {
+        CbrTsPacer pacer(rate);
+        const auto epoch = Clock::time_point(std::chrono::seconds(1));
+        require(pacer.enqueueAt(packet(0, 0, false), epoch), "recovery fixture");
+        CbrDatagram output;
+        require(pacer.nextDatagram(epoch, output), "initial output");
+        const auto stall = pacer.nextDeadline() + std::chrono::milliseconds(120);
+        require(pacer.nextDatagram(stall, output), "stall output");
+        require(!pacer.nextDatagram(stall, output), "stall burst");
+        require(pacer.observerLateReanchors() == 1, "stall count");
+        require(pacer.observerRecoveryPendingUs() > 119000, "missing recovery debt");
+        for (unsigned i = 0; i < 10000 && pacer.observerRecoveryPendingUs(); ++i) {
+            const auto next = pacer.nextDeadline();
+            require(pacer.nextDatagram(next, output), "recovery datagram");
+            require(!pacer.nextDatagram(next, output), "recovery burst");
+        }
+        require(pacer.observerRecoveredUs() >= 119999, "recovery incomplete");
+        require(pacer.observerRecoveryPendingUs() == 0, "debt remains");
+        require(pacer.nextDeadline() - stall < std::chrono::seconds(7), "recovery too slow");
+    }
+}
+
 int main() {
+    observerBoundedRecovery();
     observerLateWakeups();
     legacyAndFallback();
     require(simulate(false,false) > 500.0L, "fixture no longer reproduces the legacy VBR phase error");

@@ -605,6 +605,10 @@ add_executable(dvbstreamer5_cw_generation_test tests/test_cw_generation_boundary
 target_include_directories(dvbstreamer5_cw_generation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME cw_generation_boundary_v645 COMMAND dvbstreamer5_cw_generation_test)
 
+add_executable(dvbstreamer5_observer_clock_test tests/test_observer_clock_recovery_v648.cpp)
+target_include_directories(dvbstreamer5_observer_clock_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME observer_clock_recovery_v648 COMMAND dvbstreamer5_observer_clock_test)
+
 add_executable(dvbstreamer5_warning_gate_test tests/test_steady_warning_gate_v647.cpp)
 target_include_directories(dvbstreamer5_warning_gate_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME steady_warning_gate_v647 COMMAND dvbstreamer5_warning_gate_test)

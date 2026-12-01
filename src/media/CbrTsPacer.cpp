@@ -176,8 +176,6 @@ bool CbrTsPacer::nextDatagram(
 
     // Compatibility clock for non-UDP-CBR observers. The real WISI UDP sender
     // owns a separate physical transport clock.
-    const std::uint64_t periodNs =
-        (kDatagramBits * kNanosecondsPerSecond) / targetBitrate_;
     // V10.8.378: a normal scheduler wake-up can be one or several datagrams
     // late. Reanchoring on every such wake-up permanently loses transport
     // slots, slowly fills the Observed CBR queue, and eventually stops a tile.
@@ -188,17 +186,29 @@ bool CbrTsPacer::nextDatagram(
         ++observerLateReanchors_;
         observerLateReanchorUs_ += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(now - nextDeadline_).count());
+        // V648: compensate only short observer source-PCR clock stalls.
+        // Fixed PCR and the separate WISI physical sender retain their policy.
+        if (sourcePllMode_) observerRecovery_.reanchor(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now - nextDeadline_));
         nextDeadline_ = now;
         pacingRemainder_ = 0;
     }
 
     if (!emitDatagram(now, datagram)) return false;
+    const auto previousDeadline = nextDeadline_;
     advanceDeadline();
+    if (sourcePllMode_) {
+        const auto nominal = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            nextDeadline_ - previousDeadline);
+        nextDeadline_ -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            observerRecovery_.correction(nominal));
+    }
     return true;
 }
 
 void CbrTsPacer::reanchorDeadline(
     std::chrono::steady_clock::time_point now) noexcept {
+    observerRecovery_.reset();
     nextDeadline_ = now;
     pacingRemainder_ = 0;
 }

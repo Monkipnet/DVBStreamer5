@@ -1218,10 +1218,13 @@ void NativeUdpRelay::run() {
                 auto firstReadyAt = std::chrono::steady_clock::time_point{};
                 dvbstreamer5::media::SteadyWarningGate reanchorWarningGate;
                 std::uint64_t reportedReanchors = 0;
+                bool wasRecovering = false;
                 while (true) {
                     dvbstreamer5::media::mpegts::CbrDatagram cbrDatagram;
                     bool ready = false;
                     std::uint64_t reportCount = 0, reportUs = 0;
+                    std::uint64_t pendingUs = 0, recoveredUs = 0, abandonedUs = 0;
+                    bool recoveryFinished = false;
                     {
                         std::unique_lock<std::mutex> lock(observedCbrMutex);
                         observedCbrCondition.wait(lock, [&] {
@@ -1263,13 +1266,26 @@ void NativeUdpRelay::run() {
                             reportedReanchors = reportCount = resets;
                             reportUs = observedCbrPacer->observerLateReanchorUs();
                         }
+                        pendingUs = observedCbrPacer->observerRecoveryPendingUs();
+                        recoveryFinished = wasRecovering && pendingUs == 0;
+                        wasRecovering = pendingUs != 0;
+                        if (reportCount != 0 || recoveryFinished) {
+                            recoveredUs = observedCbrPacer->observerRecoveredUs();
+                            abandonedUs = observedCbrPacer->observerRecoveryAbandonedUs();
+                        }
                     }
-                    if (reportCount != 0) {
+                    if (reportCount != 0 || recoveryFinished) {
                         std::ostringstream message;
-                        message << "NATIVE OBSERVED CBR LATE REANCHOR"
-                                << " stream_id=" << config_.streamId
+                        message << (reportCount != 0
+                                    ? "NATIVE OBSERVED CBR LATE REANCHOR"
+                                    : "NATIVE OBSERVED CBR RECOVERY FINISHED")
+                                << " stream_id=" << config_.streamId;
+                        if (reportCount != 0) message
                                 << " count=" << reportCount
-                                << " total_late_us=" << reportUs << '\n';
+                                << " total_late_us=" << reportUs;
+                        message << " recovery_pending_us=" << pendingUs
+                                << " recovered_us=" << recoveredUs
+                                << " abandoned_us=" << abandonedUs << '\n';
                         std::cerr << message.str();
                     }
                     if (!ready) continue;
