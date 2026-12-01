@@ -315,6 +315,7 @@ NativeHlsSegmenter::~NativeHlsSegmenter() { stop(); }
 
 bool NativeHlsSegmenter::start(const NativeHlsSegmenterConfig& config, std::string& error) {
     stop();
+    asyncEnabled_.store(false);
     std::lock_guard<std::mutex> lock(mutex_);
     config_ = config;
     if (config_.encryption != "aes-128" && config_.encryption != "sample-aes") config_.encryption = "none";
@@ -392,9 +393,24 @@ bool NativeHlsSegmenter::start(const NativeHlsSegmenterConfig& config, std::stri
     h26xConfigProbePid_ = mpegts::kNullPid;
     h26xConfigProbeStreamType_ = 0;
     h26xConfigProbeElementary_.clear();
-    lastError_.clear();
+    { std::lock_guard<std::mutex> errorLock(errorMutex_); lastError_.clear(); }
     programTime_ = std::chrono::system_clock::now();
     running_ = true;
+    if (config_.asyncInput) {
+        try {
+            asyncInput_.start(
+                [this](const AsyncHlsInput::Data& data) {
+                    return pushSync(data.data(), data.size());
+                },
+                [this] { return sourceSwitchedSync(); },
+                [this] { stopSync(); });
+            asyncEnabled_.store(true);
+        } catch (const std::exception& ex) {
+            running_ = false;
+            error = std::string("cannot start HLS writer: ") + ex.what();
+            return false;
+        }
+    }
     // V10.8.78: do not publish an empty 200-OK manifest here.  HttpServer's
     // OnDemand startup wait checks for video.m3u8; create it only after rotate()
     // has finalized the first real media segment so ffmpeg/VLC cannot cache an
@@ -404,6 +420,11 @@ bool NativeHlsSegmenter::start(const NativeHlsSegmenterConfig& config, std::stri
 }
 
 bool NativeHlsSegmenter::push(const std::uint8_t* data, std::size_t size) {
+    if (asyncEnabled_.load()) return asyncInput_.submit(data, size);
+    return pushSync(data, size);
+}
+
+bool NativeHlsSegmenter::pushSync(const std::uint8_t* data, std::size_t size) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!running_ || !data || size == 0) return false;
     std::vector<mpegts::Packet> packets;
@@ -1133,7 +1154,7 @@ bool NativeHlsSegmenter::rotate(double durationSeconds) {
         completedSegments_ == minimumReadySegments) {
         std::cerr << "NATIVE HLS STARTUP PREFILL READY"
                   << " directory=" << config_.directory.string()
-                  << " segments=" << completedSegments_
+                  << " segments=" << completedSegments_.load()
                   << " target=" << minimumReadySegments
                   << " target_duration_s=" << config_.targetDurationSeconds
                   << std::endl;
@@ -1213,6 +1234,11 @@ void NativeHlsSegmenter::prune() {
 }
 
 bool NativeHlsSegmenter::sourceSwitched() {
+    if (asyncEnabled_.load()) return asyncInput_.sourceSwitched();
+    return sourceSwitchedSync();
+}
+
+bool NativeHlsSegmenter::sourceSwitchedSync() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!running_) return false;
 
@@ -1272,8 +1298,16 @@ bool NativeHlsSegmenter::sourceSwitched() {
 }
 
 void NativeHlsSegmenter::stop() noexcept {
+    if (asyncEnabled_.load()) asyncInput_.stop();
+    else stopSync();
+}
+
+void NativeHlsSegmenter::stopSync() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_) return;
+    if (!running_) {
+        if (segment_.is_open()) segment_.close();
+        return;
+    }
     // Do not discard a partially probed H.26x PES on shutdown. It belongs to
     // the current segment unless a keyframe decision already rotated it.
     if (h26xBoundaryPending_ && !h26xBoundaryPackets_.empty()) {
@@ -1300,11 +1334,19 @@ void NativeHlsSegmenter::stop() noexcept {
     running_ = false;
 }
 
-bool NativeHlsSegmenter::isRunning() const noexcept { std::lock_guard<std::mutex> lock(mutex_); return running_; }
-std::string NativeHlsSegmenter::lastError() const { std::lock_guard<std::mutex> lock(mutex_); return lastError_; }
-std::uint64_t NativeHlsSegmenter::segmentCount() const noexcept { std::lock_guard<std::mutex> lock(mutex_); return completedSegments_; }
-std::uint64_t NativeHlsSegmenter::completedMediaBytes() const noexcept { std::lock_guard<std::mutex> lock(mutex_); return completedMediaBytes_; }
-void NativeHlsSegmenter::fail(const std::string& error) { lastError_ = error; running_ = false; }
+bool NativeHlsSegmenter::isRunning() const noexcept {
+    return running_.load() && (!asyncEnabled_.load() || asyncInput_.accepting());
+}
+std::string NativeHlsSegmenter::lastError() const {
+    { std::lock_guard<std::mutex> lock(errorMutex_); if (!lastError_.empty()) return lastError_; }
+    return asyncEnabled_.load() ? asyncInput_.error() : std::string{};
+}
+std::uint64_t NativeHlsSegmenter::segmentCount() const noexcept { return completedSegments_.load(); }
+std::uint64_t NativeHlsSegmenter::completedMediaBytes() const noexcept { return completedMediaBytes_.load(); }
+void NativeHlsSegmenter::fail(const std::string& error) {
+    { std::lock_guard<std::mutex> lock(errorMutex_); lastError_ = error; }
+    running_ = false;
+}
 
 double NativeHlsSegmenter::pcrDeltaSeconds(std::uint64_t first, std::uint64_t last) {
     const std::uint64_t delta = last >= first ? last - first : (kPcrWrap - first) + last;

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "media/TransportStream.h"
+#include "media/AsyncHlsInput.h"
+#include <atomic>
 
 #include <array>
 #include <chrono>
@@ -36,6 +38,8 @@ struct NativeHlsSegmenterConfig {
     std::string keyUri = "key.bin";
     std::array<std::uint8_t, 16> key{};
     bool hasKey = false;
+    // V649: isolate live mixed HLS/SRT CBR from filesystem waits.
+    bool asyncInput = false;
 };
 
 class NativeHlsSegmenter {
@@ -68,6 +72,9 @@ private:
         bool discontinuity = false;
     };
 
+    bool pushSync(const std::uint8_t* data, std::size_t size);
+    bool sourceSwitchedSync();
+    void stopSync() noexcept;
     bool appendPacket(const mpegts::Packet& packet);
     void observePsi(const mpegts::Packet& packet, const mpegts::PacketInfo& info);
     bool writePsiPrefix();
@@ -79,6 +86,9 @@ private:
     static double pcrDeltaSeconds(std::uint64_t first, std::uint64_t last);
 
     mutable std::mutex mutex_;
+    mutable std::mutex errorMutex_;
+    std::atomic<bool> asyncEnabled_{false};
+    AsyncHlsInput asyncInput_;
     NativeHlsSegmenterConfig config_;
     mpegts::PacketFramer framer_;
     std::ofstream segment_;
@@ -106,12 +116,12 @@ private:
     std::uint64_t nextSequence_ = 0;
     std::uint64_t discontinuitySequence_ = 0;
     bool markNextDiscontinuity_ = false;
-    std::uint64_t completedSegments_ = 0;
-    std::uint64_t completedMediaBytes_ = 0;
+    std::atomic<std::uint64_t> completedSegments_{0};
+    std::atomic<std::uint64_t> completedMediaBytes_{0};
     // V340: bounded, read-only cold-start diagnostics. No media timing changes.
     std::chrono::steady_clock::time_point startupReportAt_{};
     std::uint64_t startupReceivedPackets_ = 0;
-    bool running_ = false;
+    std::atomic<bool> running_{false};
     bool segmentHasPackets_ = false;
     bool waitingForIndependentStart_ = false;
     // V10.8.79: passthrough/live MPEG-TS must not publish a first segment that

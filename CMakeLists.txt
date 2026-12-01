@@ -605,6 +605,11 @@ add_executable(dvbstreamer5_cw_generation_test tests/test_cw_generation_boundary
 target_include_directories(dvbstreamer5_cw_generation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME cw_generation_boundary_v645 COMMAND dvbstreamer5_cw_generation_test)
 
+add_executable(dvbstreamer5_async_hls_input_test tests/test_async_hls_input_v649.cpp)
+target_include_directories(dvbstreamer5_async_hls_input_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(dvbstreamer5_async_hls_input_test PRIVATE Threads::Threads)
+add_test(NAME async_hls_input_v649 COMMAND dvbstreamer5_async_hls_input_test)
+
 add_executable(dvbstreamer5_observer_clock_test tests/test_observer_clock_recovery_v648.cpp)
 target_include_directories(dvbstreamer5_observer_clock_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME observer_clock_recovery_v648 COMMAND dvbstreamer5_observer_clock_test)

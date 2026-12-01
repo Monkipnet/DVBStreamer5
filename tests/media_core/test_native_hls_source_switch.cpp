@@ -119,6 +119,31 @@ int main() {
     if(!published)return 17;
     prefill.stop();
     std::filesystem::remove_all(prefillDir,ec);
-    std::cout<<"PASS: HLS failover and OnDemand three-segment prefill\n";
+    const auto asyncDir=std::filesystem::temp_directory_path()/
+        "dvbstreamer5-hls-async-v649-test";
+    std::filesystem::remove_all(asyncDir,ec);
+    dvbstreamer5::media::hls::NativeHlsSegmenter async;
+    auto asyncConfig=cfg;
+    asyncConfig.directory=asyncDir;
+    asyncConfig.asyncInput=true;
+    if(!async.start(asyncConfig,error))return 18;
+    for(unsigned i=0;i<4;++i){
+        const auto p=packetAt(i*90000ULL);
+        if(!async.push(p.data(),p.size()))return 19;
+    }
+    if(!async.sourceSwitched() || async.segmentCount()<2)return 20;
+    const auto initialAsync=async.segmentCount();
+    for(unsigned i=0;i<4;++i){
+        const auto p=packetAt(i*90000ULL);
+        if(!async.push(p.data(),p.size()))return 21;
+    }
+    async.stop();
+    const auto asyncList=readText(asyncDir/"video.m3u8");
+    if(async.segmentCount()<=initialAsync ||
+       asyncList.find("#EXT-X-DISCONTINUITY\n")==std::string::npos ||
+       asyncList.find("#EXT-X-ENDLIST")==std::string::npos)return 22;
+    if(async.isRunning() || !async.lastError().empty())return 23;
+    std::filesystem::remove_all(asyncDir,ec);
+    std::cout<<"PASS: HLS failover, async writer and OnDemand three-segment prefill\n";
     return 0;
 }

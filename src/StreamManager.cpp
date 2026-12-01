@@ -2162,6 +2162,8 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
         hlsConfig.targetDurationSeconds = segmentSettings.durationSeconds;
         hlsConfig.liveWindowSegments = segmentSettings.count;
         hlsConfig.archiveEnabled = streamConfig.hlsArchiveEnabled;
+        hlsConfig.asyncInput = relay.paceObservedTransport && !srtOutputs.empty() &&
+            !hlsConfig.archiveEnabled;
         hlsConfig.archiveHours = streamConfig.hlsArchiveHours;
         hlsConfig.independentSegments =
             streamConfig.transcodeEnabled &&
