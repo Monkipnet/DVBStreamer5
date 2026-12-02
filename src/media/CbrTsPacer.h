@@ -5,6 +5,7 @@
 #include "media/CbrOutputPcrSmoothingPolicy.h"
 #include "media/ObserverClockRecovery.h"
 #include "media/ObserverPcrClock.h"
+#include "media/ObserverPesDeadline.h"
 
 #include <array>
 #include <chrono>
@@ -84,6 +85,10 @@ public:
             observerPcrMaxGapSlots_) * 1504ULL * 1000000ULL / targetBitrate_);
     }
     std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
+    std::uint64_t observerPrefetchedPackets() const noexcept { return observerPrefetchedPackets_; }
+    std::int64_t observerPcrLastPhaseUs() const noexcept { return observerPcrClock_.lastPhaseTicks() / 27LL; }
+    ObserverPesDeadline::Stats observerVideoDeadline() const noexcept { return observerPesDeadline_.video(); }
+    ObserverPesDeadline::Stats observerAudioDeadline() const noexcept { return observerPesDeadline_.audio(); }
     std::uint64_t clockOnlyPcrPackets() const noexcept {
         return clockOnlyPcrPackets_;
     }
@@ -222,6 +227,8 @@ private:
     const bool adaptiveObserverTimeline_;
     const bool observerPcrSmoothing_;
     ObserverPcrClock observerPcrClock_;
+    ObserverPesDeadline observerPesDeadline_;
+    std::uint64_t observerPrefetchedPackets_ = 0;
     struct ObserverPcrAnchor { std::uint64_t ticks; bool discontinuity; };
     std::deque<ObserverPcrAnchor> observerPcrLookahead_;
     std::uint64_t observerPcrMaxGapSlots_ = 0;

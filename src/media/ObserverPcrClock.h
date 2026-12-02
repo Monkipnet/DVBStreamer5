@@ -34,6 +34,7 @@ public:
     bool guardTripped() const noexcept { return guardTripped_; }
     std::uint64_t maxPhaseTicks() const noexcept { return maxPhaseTicks_; }
     std::uint64_t restamped() const noexcept { return restamped_; }
+    std::int64_t lastPhaseTicks() const noexcept { return lastPhaseTicks_; }
 
     std::uint64_t predict(std::uint64_t slot, std::uint64_t bitrate) const noexcept {
         if (bitrate == 0 || slot < anchorSlot_) return anchorTicks_;
@@ -59,10 +60,12 @@ public:
             anchored_ = true;
             anchorTicks_ = sourceTicks;
             anchorSlot_ = slot;
+            lastPhaseTicks_ = 0;
             return {sourceTicks, false};
         }
         const auto candidate = predict(slot, bitrate);
         const auto phase = signedDelta(candidate, sourceTicks);
+        lastPhaseTicks_ = phase;
         const auto magnitude = static_cast<std::uint64_t>(phase < 0 ? -phase : phase);
         if (magnitude > maxPhaseTicks_) maxPhaseTicks_ = magnitude;
         if (magnitude > kMaxPhaseTicks) {
@@ -82,6 +85,7 @@ private:
     bool anchored_ = false, guardTripped_ = false;
     std::uint64_t anchorTicks_ = 0, anchorSlot_ = 0;
     std::uint64_t maxPhaseTicks_ = 0, restamped_ = 0;
+    std::int64_t lastPhaseTicks_ = 0;
 };
 
 } // namespace dvbstreamer5::media::mpegts

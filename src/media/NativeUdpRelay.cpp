@@ -1365,7 +1365,10 @@ void NativeUdpRelay::run() {
             std::uint64_t timelineMs = 0;
             bool reportPcr = false, pcrGuard = false, pcrActive = false;
             std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
-                pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0;
+                pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0,
+                pcrPrefetched = 0;
+            std::int64_t pcrLastPhaseUs = 0;
+            dvbstreamer5::media::mpegts::ObserverPesDeadline::Stats videoDeadline, audioDeadline;
             {
 
                 std::unique_lock<std::mutex> lock(observedCbrMutex);
@@ -1451,6 +1454,10 @@ void NativeUdpRelay::run() {
                     pcrGapUs = observedCbrPacer->observerPcrMaxGapUs();
                     pcrDeferred = observedCbrPacer->observerPcrDeferredSlots();
                     pcrQueueBytes = observedCbrPacer->queuedBytes();
+                    pcrPrefetched = observedCbrPacer->observerPrefetchedPackets();
+                    pcrLastPhaseUs = observedCbrPacer->observerPcrLastPhaseUs();
+                    videoDeadline = observedCbrPacer->observerVideoDeadline();
+                    audioDeadline = observedCbrPacer->observerAudioDeadline();
                 }
             }
             if (wakeForStart) observedCbrCondition.notify_one();
@@ -1475,6 +1482,18 @@ void NativeUdpRelay::run() {
                         << " max_gap_slots_us=" << pcrGapUs
                         << " deferred_slots=" << pcrDeferred
                         << " queued_bytes=" << pcrQueueBytes
+                        << " prefetched_packets=" << pcrPrefetched
+                        << " last_phase_us=" << pcrLastPhaseUs
+                        << " video_pes=" << videoDeadline.completed
+                        << " video_pes_late=" << videoDeadline.late
+                        << " video_pes_max_ts_bytes=" << videoDeadline.maxTsBytes
+                        << " video_min_start_lead_us=" << videoDeadline.minStartUs
+                        << " video_min_end_lead_us=" << videoDeadline.minEndUs
+                        << " audio_pes=" << audioDeadline.completed
+                        << " audio_pes_late=" << audioDeadline.late
+                        << " audio_pes_max_ts_bytes=" << audioDeadline.maxTsBytes
+                        << " audio_min_start_lead_us=" << audioDeadline.minStartUs
+                        << " audio_min_end_lead_us=" << audioDeadline.minEndUs
                         << " action=" << (pcrGuard ? "original_pcr_until_restart" : "bounded_output_clock")
                         << '\n';
                 std::cerr << message.str();

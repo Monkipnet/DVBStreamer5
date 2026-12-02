@@ -140,9 +140,14 @@ bool CbrTsPacer::emitDatagram(
         const bool scheduled = (sourceTimelinePacing_ || observerTimelineActive_) &&
             sourceSchedule_.ready();
         bool emitUseful = false;
+        bool prefetched = false;
         if (scheduled) {
+            // V653: only the selected transcoded observer with a valid
+            // output clock anticipates short PES bursts. A latched guard
+            // returns to the unchanged V651 useful-packet schedule.
             emitUseful = !queuedPackets_.empty() && sourceSchedule_.due(
-                emittedUsefulPackets_, outputSlotCounter_, targetBitrate_);
+                emittedUsefulPackets_, outputSlotCounter_, targetBitrate_,
+                observerPcrSmoothing_ && observerPcrClock_.active(), &prefetched);
         } else {
             usefulToken_ += pace;
             if (!queuedPackets_.empty() && usefulToken_ >= targetBitrate_) {
@@ -190,6 +195,7 @@ bool CbrTsPacer::emitDatagram(
             packet = queuedPackets_.front();
             queuedPackets_.pop_front();
             ++emittedUsefulPackets_;
+            if (prefetched) ++observerPrefetchedPackets_;
             restampPcr(packet, outputSlotCounter_);
             if ((outputPcrSmoothing_ || observerPcrSmoothing_) && haveReferencePcrPid_ &&
                 packetPid(packet) == referencePcrPid_) {
@@ -205,6 +211,7 @@ bool CbrTsPacer::emitDatagram(
                         if (observerTimelineActive_ && !observerPcrClock_.guardTripped()) {
                             const auto result = observerPcrClock_.observe(pcrTicks,
                                 outputSlotCounter_, targetBitrate_, discontinuity);
+                            if (discontinuity || result.guard) observerPesDeadline_.resetOpen();
                             if (result.guard) {
                                 // Explicitly signal the return to original PCR
                                 // rather than silently jumping the receiver STC.
@@ -220,6 +227,10 @@ bool CbrTsPacer::emitDatagram(
                         haveOutputReferencePcr_ = true;
                     }
                 }
+            }
+            if (observerPcrSmoothing_ && observerPcrClock_.active()) {
+                observerPesDeadline_.observe(packet,
+                    observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
             }
             ++lastDatagramUsefulPackets_;
         } else {

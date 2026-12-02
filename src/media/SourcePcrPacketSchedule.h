@@ -13,7 +13,7 @@ class SourcePcrPacketSchedule {
 public:
     void observe(std::uint64_t index, std::uint64_t pcr, bool discontinuity) {
         if (anchors_.empty()) {
-            anchors_.push_back({index, 0});
+            anchors_.push_back({index, 0, false});
             previousPcr_ = pcr;
             return;
         }
@@ -22,6 +22,7 @@ public:
         const auto packets = index - previous.index;
         const auto delta = (pcr + kWrap - previousPcr_) % kWrap;
         if (!discontinuity && delta == 0) return; // repeated source PCR
+        const bool boundary = discontinuity || delta > kHz * 10ULL;
         std::uint64_t elapsed;
         if (!discontinuity && delta > 0 && delta <= kHz * 10ULL) {
             intervalTicks_ = delta;
@@ -36,11 +37,11 @@ public:
                 intervalPackets_);
         } else {
             anchors_.clear();
-            anchors_.push_back({index, 0});
+            anchors_.push_back({index, 0, false});
             previousPcr_ = pcr;
             return;
         }
-        anchors_.push_back({index, previous.ticks + elapsed});
+        anchors_.push_back({index, previous.ticks + elapsed, boundary});
         previousPcr_ = pcr;
     }
 
@@ -55,7 +56,10 @@ public:
             anchors_.pop_front();
     }
 
-    bool due(std::uint64_t index, std::uint64_t slot, std::uint64_t bitrate) {
+    bool due(std::uint64_t index, std::uint64_t slot, std::uint64_t bitrate,
+             bool anticipateBursts = false, bool* advanced = nullptr) {
+        if (advanced) *advanced = false;
+        if (!ready() || anchors_.empty() || bitrate == 0) return false;
         discardBefore(index);
         const auto& left = anchors_.front();
         auto ticks = intervalTicks_;
@@ -80,14 +84,43 @@ public:
         }
         const auto sourceDelta = sourceTicks - sourceAnchor_;
         if (sourceDelta <= 0) return true;
-        return static_cast<unsigned __int128>(sourceDelta) * bitrate <=
-            static_cast<unsigned __int128>(slot - slotAnchor_) * 188ULL * 8ULL * kHz;
+        const auto elapsed = static_cast<unsigned __int128>(slot - slotAnchor_) * kSlotTicks;
+        const auto nominal = static_cast<unsigned __int128>(sourceDelta) * bitrate;
+        if (nominal <= elapsed) return true;
+
+        // V653: use otherwise idle slots before a future large PES. The native
+        // mux's video PCR anchor is DTS minus its 500-ms decoder preroll.
+        // Work backwards from the upcoming anchor's nominal slot and reserve
+        // enough physical slots to reach it in FIFO order, including PCR-only
+        // overhead. This is bounded prefetch, not an unrestricted PCR PLL.
+        if (!anticipateBursts || nominal - elapsed >
+                static_cast<unsigned __int128>(kHz / 5ULL) * bitrate)
+            return false; // never advance the nominal packet phase by >200 ms
+        const auto periodSlots = bitrate * 20ULL / (1504ULL * 1000ULL);
+        if (periodSlots < 2) return false;
+        unsigned inspected = 0;
+        for (const auto& anchor : anchors_) {
+            if (anchor.index <= index) continue;
+            if (anchor.boundary || ++inspected > 64) break;
+            const auto future = static_cast<std::int64_t>(anchor.ticks);
+            if (future - sourceTicks > static_cast<std::int64_t>(kHz)) break;
+            const auto remaining = anchor.index - index;
+            const auto extra = (remaining + periodSlots - 2ULL) / (periodSlots - 1ULL);
+            const auto deadline = future - sourceAnchor_;
+            if (deadline <= 0 || static_cast<unsigned __int128>(deadline) * bitrate <=
+                    elapsed + static_cast<unsigned __int128>(remaining + extra) * kSlotTicks) {
+                if (advanced) *advanced = true;
+                return true;
+            }
+        }
+        return false;
     }
 
 private:
-    struct Anchor { std::uint64_t index, ticks; };
+    struct Anchor { std::uint64_t index, ticks; bool boundary; };
     static constexpr std::uint64_t kHz = 27000000ULL;
     static constexpr std::uint64_t kWrap = (1ULL << 33U) * 300ULL;
+    static constexpr std::uint64_t kSlotTicks = 1504ULL * kHz;
     std::deque<Anchor> anchors_;
     std::uint64_t previousPcr_ = 0;
     std::uint64_t intervalTicks_ = 0;
