@@ -1203,7 +1203,10 @@ void NativeUdpRelay::run() {
                     true, // V654 deadline scheduler
                     dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
                         config_.streamId,
-                        std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")));
+                        std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")),
+                    !dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                        config_.streamId,
+                        std::getenv("DVBSTREAMER5_DISABLE_OBSERVER_ADAPTIVE_RESERVE_STREAM_IDS")));
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing per-tile CBR buffer control
@@ -1370,6 +1373,9 @@ void NativeUdpRelay::run() {
             std::size_t timelineBytes = 0;
             std::uint64_t timelineMs = 0;
             bool reportPcr = false, pcrGuard = false, pcrActive = false;
+            bool adaptiveReserve = false;
+            std::uint64_t reserveBorrowed = 0, reserveDebt = 0,
+                deferredRate = 0, deferredQueue = 0;
             std::uint64_t deferredBudget = 0, deferredAnchor = 0,
                 deferredUnsafe = 0, deferredClock = 0;
             std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
@@ -1463,6 +1469,11 @@ void NativeUdpRelay::run() {
                     pcrGapUs = observedCbrPacer->observerPcrMaxGapUs();
                     pcrDeferred = observedCbrPacer->observerPcrDeferredSlots();
                     deferredBudget = observedCbrPacer->observerDeferredBudget();
+                    adaptiveReserve = observedCbrPacer->observerAdaptiveReserve();
+                    reserveBorrowed = observedCbrPacer->observerReserveBorrowed();
+                    reserveDebt = observedCbrPacer->observerReserveDebt();
+                    deferredRate = observedCbrPacer->observerDeferredRate();
+                    deferredQueue = observedCbrPacer->observerDeferredQueue();
                     deferredAnchor = observedCbrPacer->observerDeferredAnchor();
                     deferredUnsafe = observedCbrPacer->observerDeferredUnsafe();
                     deferredClock = observedCbrPacer->observerDeferredClock();
@@ -1502,6 +1513,11 @@ void NativeUdpRelay::run() {
                         << " max_gap_slots_us=" << pcrGapUs
                         << " deferred_slots=" << pcrDeferred
                         << " deferred_budget=" << deferredBudget
+                        << " deferred_rate=" << deferredRate
+                        << " deferred_queue=" << deferredQueue
+                        << " adaptive_reserve=" << (adaptiveReserve ? 1 : 0)
+                        << " reserve_borrowed=" << reserveBorrowed
+                        << " reserve_debt=" << reserveDebt
                         << " deferred_anchor=" << deferredAnchor
                         << " deferred_unsafe=" << deferredUnsafe
                         << " deferred_clock=" << deferredClock

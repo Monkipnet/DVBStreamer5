@@ -8,6 +8,7 @@
 #include "media/ObserverPesDeadline.h"
 #include "media/ObserverAudioPriority.h"
 #include "media/ObserverNativeDtsGuard.h"
+#include "media/ObserverPcrReserve.h"
 
 #include <array>
 #include <chrono>
@@ -35,7 +36,8 @@ public:
                         bool adaptiveObserverTimeline = false,
                         bool observerPcrSmoothing = false,
                         bool observerDeadlineScheduling = false,
-                        bool observerNativeDtsGuard = false);
+                        bool observerNativeDtsGuard = false,
+                        bool observerAdaptiveReserve = true);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -90,6 +92,11 @@ public:
     }
     std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
     std::uint64_t observerDeferredBudget() const noexcept { return observerDeferredBudget_; }
+    bool observerAdaptiveReserve() const noexcept { return observerAdaptiveReserve_; }
+    std::uint64_t observerReserveBorrowed() const noexcept { return observerReserve_.borrowed(); }
+    std::uint64_t observerReserveDebt() const noexcept { return observerReserve_.debt(); }
+    std::uint64_t observerDeferredRate() const noexcept { return observerDeferredRate_; }
+    std::uint64_t observerDeferredQueue() const noexcept { return observerDeferredQueue_; }
     std::uint64_t observerDeferredAnchor() const noexcept { return observerDeferredAnchor_; }
     std::uint64_t observerDeferredUnsafe() const noexcept { return observerDeferredUnsafe_; }
     std::uint64_t observerDeferredClock() const noexcept { return observerDeferredClock_; }
@@ -245,6 +252,8 @@ private:
     const bool observerPcrSmoothing_;
     const bool observerDeadlineScheduling_;
     const bool observerNativeDtsGuard_;
+    const bool observerAdaptiveReserve_;
+    ObserverPcrReserve observerReserve_;
     std::uint64_t observerDtsRejectedPhases_ = 0, observerFallbackAudioPackets_ = 0;
     std::uint64_t observerGuardHeadTsBytes_ = 0, observerDeadlineViolations_ = 0;
     bool observerDeadlineUnsafe_ = false, observerFallbackAnchorValid_ = false;
@@ -264,6 +273,7 @@ private:
     std::uint64_t observerPcrDeferredSlots_ = 0;
     std::uint64_t observerDeferredBudget_ = 0, observerDeferredAnchor_ = 0;
     std::uint64_t observerDeferredUnsafe_ = 0, observerDeferredClock_ = 0;
+    std::uint64_t observerDeferredRate_ = 0, observerDeferredQueue_ = 0;
     void noteObserverPcr() noexcept;
     bool observerTimelineActive_ = false;
     SourcePcrPacketSchedule sourceSchedule_;

@@ -29,7 +29,8 @@ constexpr std::uint64_t kControllerStepDivisor = 400ULL;   // legacy fixed-CBR o
 CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
                        bool smoothOutputPcr, bool adaptiveObserverTimeline,
                        bool observerPcrSmoothing, bool observerDeadlineScheduling,
-                       bool observerNativeDtsGuard)
+                       bool observerNativeDtsGuard,
+                       bool observerAdaptiveReserve)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
@@ -40,6 +41,7 @@ CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
           !outputPcrSmoothing_),
       observerDeadlineScheduling_(observerDeadlineScheduling && observerPcrSmoothing_),
       observerNativeDtsGuard_(observerNativeDtsGuard && observerDeadlineScheduling_),
+      observerAdaptiveReserve_(observerAdaptiveReserve && observerNativeDtsGuard_),
       wisiReservoirAssist_(targetBitrate % 1000ULL == 809ULL),
       targetBitrate_(std::clamp(
           decodeTargetBitrate(targetBitrate), kMinimumBitrate, kMaximumBitrate)) {
@@ -198,14 +200,32 @@ bool CbrTsPacer::emitDatagram(
                 packetPid(queuedPackets_.front()) == referencePcrPid_ &&
                 readPcr(queuedPackets_.front(), headTicks, headReset);
             if (!realPcrDue) {
-                const bool reserveSlot = sourcePayloadBitrate_ > 0 &&
+                const bool rateReserve = sourcePayloadBitrate_ > 0 &&
                     targetBitrate_ > ObserverPcrClock::kExtraBitrate &&
-                    sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate &&
-                    queuedBytes() < 7U * 1024U * 1024U;
+                    sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate;
+                const bool queueReserve = queuedBytes() < 7U * 1024U * 1024U;
+                const bool reserveSlot = rateReserve && queueReserve;
+                // V659: allow a small, repaid loan only in the guarded native
+                // observer, after both tracks demonstrated a decode margin.
+                // The native bracket is checked at the NEXT physical slot.
+                // Historical PES margins are a conservative extra gate, not
+                // proof of a complete receiver buffer model.
+                const auto& av = observerPesDeadline_.audio();
+                const auto& vv = observerPesDeadline_.video();
+                const bool audioSafe = av.completed != 0 && av.late == 0 &&
+                    av.minEndUs >= static_cast<std::int64_t>(ObserverPcrReserve::kMinLeadUs);
+                const bool videoSafe = vv.completed != 0 && vv.late == 0 &&
+                    vv.minEndUs >= static_cast<std::int64_t>(ObserverPcrReserve::kMinLeadUs);
+                const bool adaptiveSlot = emitUseful && !reserveSlot &&
+                    observerAdaptiveReserve_ && !observerDeadlineUnsafe_ &&
+                    observerReserve_.eligible(sourcePayloadBitrate_, targetBitrate_,
+                        queuedBytes(), nativeDtsFits(emittedUsefulPackets_,
+                            observerPcrClock_.predict(outputSlotCounter_+1, targetBitrate_)),
+                        audioSafe, videoSafe);
                 const bool dtsFits = observerNativeDtsGuard_ && !observerDeadlineUnsafe_ &&
                     nativeDtsFits(emittedUsefulPackets_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
-                if ((!emitUseful || reserveSlot) && !observerPcrLookahead_.empty() &&
+                if ((!emitUseful || reserveSlot || adaptiveSlot) && !observerPcrLookahead_.empty() &&
                     !observerDeadlineUnsafe_ &&
                     observerPcrClock_.canInsert(outputSlotCounter_, targetBitrate_,
                         observerPcrLookahead_.front().ticks,
@@ -214,6 +234,7 @@ bool CbrTsPacer::emitDatagram(
                         lastReferencePayloadCc_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
                     noteObserverPcr();
+                    if (adaptiveSlot) observerReserve_.borrow();
                     ++clockOnlyPcrPackets_;
                     ++outputSlotCounter_;
                     continue;
@@ -221,7 +242,11 @@ bool CbrTsPacer::emitDatagram(
                 ++observerPcrDeferredSlots_;
                 // V657: classify the first failed prerequisite in exactly
                 // the same order as the insertion predicate; telemetry only.
-                if (emitUseful && !reserveSlot) ++observerDeferredBudget_;
+                if (emitUseful && !reserveSlot && !adaptiveSlot) {
+                    ++observerDeferredBudget_;
+                    if (!rateReserve) ++observerDeferredRate_;
+                    else if (!queueReserve) ++observerDeferredQueue_;
+                }
                 else if (observerPcrLookahead_.empty()) ++observerDeferredAnchor_;
                 else if (observerDeadlineUnsafe_) ++observerDeferredUnsafe_;
                 else ++observerDeferredClock_;
@@ -343,6 +368,8 @@ bool CbrTsPacer::emitDatagram(
                 usefulToken_ = targetBitrate_ - 1ULL;
             }
             makeNullPacket(packet);
+            if (observerAdaptiveReserve_ && observerPcrClock_.active())
+                observerReserve_.repay(!queuedPackets_.empty());
         }
         ++outputSlotCounter_;
     }
