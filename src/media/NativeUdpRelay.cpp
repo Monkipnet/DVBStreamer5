@@ -1370,6 +1370,8 @@ void NativeUdpRelay::run() {
             std::size_t timelineBytes = 0;
             std::uint64_t timelineMs = 0;
             bool reportPcr = false, pcrGuard = false, pcrActive = false;
+            std::uint64_t deferredBudget = 0, deferredAnchor = 0,
+                deferredUnsafe = 0, deferredClock = 0;
             std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
                 pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0,
                 pcrPrefetched = 0, audioPriorityPackets = 0, audioPriorityDistance = 0;
@@ -1460,6 +1462,10 @@ void NativeUdpRelay::run() {
                     pcrPhaseUs = observedCbrPacer->observerPcrMaxPhaseUs();
                     pcrGapUs = observedCbrPacer->observerPcrMaxGapUs();
                     pcrDeferred = observedCbrPacer->observerPcrDeferredSlots();
+                    deferredBudget = observedCbrPacer->observerDeferredBudget();
+                    deferredAnchor = observedCbrPacer->observerDeferredAnchor();
+                    deferredUnsafe = observedCbrPacer->observerDeferredUnsafe();
+                    deferredClock = observedCbrPacer->observerDeferredClock();
                     pcrQueueBytes = observedCbrPacer->queuedBytes();
                     pcrPrefetched = observedCbrPacer->observerPrefetchedPackets();
                     audioPriorityPackets = observedCbrPacer->observerAudioPriorityPackets();
@@ -1495,6 +1501,10 @@ void NativeUdpRelay::run() {
                         << " max_phase_us=" << pcrPhaseUs
                         << " max_gap_slots_us=" << pcrGapUs
                         << " deferred_slots=" << pcrDeferred
+                        << " deferred_budget=" << deferredBudget
+                        << " deferred_anchor=" << deferredAnchor
+                        << " deferred_unsafe=" << deferredUnsafe
+                        << " deferred_clock=" << deferredClock
                         << " queued_bytes=" << pcrQueueBytes
                         << " prefetched_packets=" << pcrPrefetched
                         << " audio_priority_packets=" << audioPriorityPackets

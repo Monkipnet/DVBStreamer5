@@ -553,6 +553,8 @@ private:
     bool diagnosticColorI420Enabled_ = false;
     std::string selectedAvcDecoder_ = "auto";
     std::atomic<bool> ffmpegAvcMuxPolicy_{false};
+    // Set before the mux worker starts; immutable while workers run.
+    bool copyAudioMuxPolicy_ = false;
     // Runtime-only software AVC recovery, independent for every tile.
     // No setting or persistent A/V offset is added to the config.
     std::uint64_t softwareAvcSilentSamples_ = 0;

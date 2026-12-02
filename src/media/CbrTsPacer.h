@@ -89,6 +89,10 @@ public:
             observerPcrMaxGapSlots_) * 1504ULL * 1000000ULL / targetBitrate_);
     }
     std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
+    std::uint64_t observerDeferredBudget() const noexcept { return observerDeferredBudget_; }
+    std::uint64_t observerDeferredAnchor() const noexcept { return observerDeferredAnchor_; }
+    std::uint64_t observerDeferredUnsafe() const noexcept { return observerDeferredUnsafe_; }
+    std::uint64_t observerDeferredClock() const noexcept { return observerDeferredClock_; }
     std::uint64_t observerPrefetchedPackets() const noexcept { return observerPrefetchedPackets_; }
     std::uint64_t observerAudioPriorityPackets() const noexcept { return observerAudioPriorityPackets_; }
     std::uint64_t observerAudioPriorityMaxDistance() const noexcept { return observerAudioPriorityMaxDistance_; }
@@ -258,6 +262,8 @@ private:
     std::deque<ObserverPcrAnchor> observerPcrLookahead_;
     std::uint64_t observerPcrMaxGapSlots_ = 0;
     std::uint64_t observerPcrDeferredSlots_ = 0;
+    std::uint64_t observerDeferredBudget_ = 0, observerDeferredAnchor_ = 0;
+    std::uint64_t observerDeferredUnsafe_ = 0, observerDeferredClock_ = 0;
     void noteObserverPcr() noexcept;
     bool observerTimelineActive_ = false;
     SourcePcrPacketSchedule sourceSchedule_;

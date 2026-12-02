@@ -219,6 +219,12 @@ bool CbrTsPacer::emitDatagram(
                     continue;
                 }
                 ++observerPcrDeferredSlots_;
+                // V657: classify the first failed prerequisite in exactly
+                // the same order as the insertion predicate; telemetry only.
+                if (emitUseful && !reserveSlot) ++observerDeferredBudget_;
+                else if (observerPcrLookahead_.empty()) ++observerDeferredAnchor_;
+                else if (observerDeadlineUnsafe_) ++observerDeferredUnsafe_;
+                else ++observerDeferredClock_;
             }
         }
 

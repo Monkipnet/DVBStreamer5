@@ -4,6 +4,7 @@
 
 #include "media/NativeVideoProcessing.h"
 #include "media/VaapiHrdPolicy.h"
+#include "media/CopyAudioMuxPolicy.h"
 #include "media/DiagnosticI420Frame.h"
 #include "media/DiagnosticColorI420.h"
 #include "media/AvcDecoderSelection.h"
@@ -218,6 +219,13 @@ bool NativeTranscoderPipeline::initialize(const NativeTranscoderConfig& config, 
     error.clear();
     reset();
     config_ = config;
+    copyAudioMuxPolicy_ = copyAudioMuxSelected(config_.streamId,
+        config_.videoCodec, config_.audioCodec,
+        std::getenv("DVBSTREAMER5_COPY_AUDIO_MUX_STREAM_ID"));
+    if (copyAudioMuxPolicy_)
+        std::cerr << "NATIVE AV MUX COPY AUDIO POLICY stream_id=" << config_.streamId
+                  << " normal_video_lead_ms=150 idle_video_lead_ms=500"
+                  << " audio_idle_ms=500 min_queue_hold_ms=350" << std::endl;
     tickerLastDrawActive_ = false;
     tickerLiveSwitchDenied_ = false;
     const bool tickerRequestedAtStart =
@@ -1723,6 +1731,7 @@ bool NativeTranscoderPipeline::writeMuxSample(MuxQueuedSample&& queued, std::str
 }
 
 void NativeTranscoderPipeline::muxWorkerLoop() {
+    std::uint64_t copyMuxWaitDecisions = 0, copyMuxFallbackSamples = 0;
     for (;;) {
         MuxQueuedSample sample;
         std::size_t vqAfter = 0, aqAfter = 0;
@@ -1753,7 +1762,11 @@ void NativeTranscoderPipeline::muxWorkerLoop() {
                     const std::uint64_t otherClock = haveVideo
                         ? lastMuxAudioClock90k_.load(std::memory_order_acquire)
                         : lastMuxVideoClock90k_.load(std::memory_order_acquire);
-                    const auto waited = std::chrono::steady_clock::now() - only.queuedAt;
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto waited = now - only.queuedAt;
+                    const bool selectedVideoHold = copyAudioMuxPolicy_ && haveVideo &&
+                        !ffmpegAvcMuxPolicy_.load(std::memory_order_acquire);
+                    CopyAudioMuxDecision copyDecision;
                     // At startup, give the peer stream time to produce its first encoded sample.
                     // Afterwards keep A/V close, but never let one slow encoder block forever.
                     if (muxDrainRequested_.load(std::memory_order_acquire)) {
@@ -1800,7 +1813,15 @@ void NativeTranscoderPipeline::muxWorkerLoop() {
                         // (or minutes) of A/V skew. The 350 ms escape hatch may
                         // advance the healthy stream only within the selected
                         // hard-lead envelope; the lagging stream catches up.
-                        ready = withinLead || (holdExpired && withinHardLead);
+                        if (selectedVideoHold) {
+                            copyDecision = copyAudioMuxDecision(withinLead, withinHardLead,
+                                only.queuedAt, lastMuxAudioProducedAt_, now);
+                            ready = copyDecision.ready;
+                            if (copyDecision.fallback) ++copyMuxFallbackSamples;
+                            if (!ready) ++copyMuxWaitDecisions;
+                        } else {
+                            ready = withinLead || (holdExpired && withinHardLead);
+                        }
                     }
                     chooseVideo = haveVideo;
                     if (!ready) {
@@ -1870,7 +1891,15 @@ void NativeTranscoderPipeline::muxWorkerLoop() {
                                 clock, otherClock,
                                 ffmpegAvcMuxPolicy_.load(std::memory_order_acquire)
                                     ? kMaxAvLead90k : kMaxAvHardLead90k);
-                        if (peerCanCatchUpOnly) {
+                        if (selectedVideoHold && otherClock != 0) {
+                            // A future idle deadline can make a <=500-ms video
+                            // sample eligible even when no producer notifies us.
+                            // Beyond 500 ms retain the legacy peer catch-up wait.
+                            if (copyDecision.timedWait)
+                                muxQueueCv_.wait_until(lock, copyDecision.deadline);
+                            else
+                                muxQueueCv_.wait(lock);
+                        } else if (peerCanCatchUpOnly) {
                             muxQueueCv_.wait(lock);
                         } else {
                             const auto deadline = otherClock == 0
@@ -1953,6 +1982,9 @@ void NativeTranscoderPipeline::muxWorkerLoop() {
                       << " av_delta_ms=" << avDeltaMs
                       << " hard_lead_ms=" <<
                           (ffmpegAvcMuxPolicy_.load(std::memory_order_acquire) ? 150 : 500)
+                      << " copy_audio_policy=" << (copyAudioMuxPolicy_ ? 1 : 0)
+                      << " copy_video_wait_decisions=" << copyMuxWaitDecisions
+                      << " copy_video_idle_releases=" << copyMuxFallbackSamples
                       << " late_video=" << muxLateVideo_.load(std::memory_order_acquire)
                       << " late_audio=" << muxLateAudio_.load(std::memory_order_acquire)
                       << " drop_video=" << muxDroppedVideo_.load(std::memory_order_acquire)
@@ -1963,7 +1995,7 @@ void NativeTranscoderPipeline::muxWorkerLoop() {
             // streams explicitly using the optional FFmpeg H.264 decoder.
             // The latest-source timestamps are producer watermarks, NOT a
             // measured playback offset; compare repeated stable samples.
-            if (ffmpegAvcMuxPolicy_.load(std::memory_order_acquire)) {
+            if (copyAudioMuxPolicy_ || ffmpegAvcMuxPolicy_.load(std::memory_order_acquire)) {
                 constexpr std::uint64_t mask = (1ULL << 33U) - 1ULL;
                 constexpr std::uint64_t half = 1ULL << 32U;
                 const auto wrapDeltaMs = [](std::uint64_t a, std::uint64_t b) {
