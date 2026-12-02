@@ -7,6 +7,7 @@
 #include "media/ObserverPcrClock.h"
 #include "media/ObserverPesDeadline.h"
 #include "media/ObserverAudioPriority.h"
+#include "media/ObserverNativeDtsGuard.h"
 
 #include <array>
 #include <chrono>
@@ -33,7 +34,8 @@ public:
                         bool smoothOutputPcr = false,
                         bool adaptiveObserverTimeline = false,
                         bool observerPcrSmoothing = false,
-                        bool observerDeadlineScheduling = false);
+                        bool observerDeadlineScheduling = false,
+                        bool observerNativeDtsGuard = false);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -91,6 +93,12 @@ public:
     std::uint64_t observerAudioPriorityPackets() const noexcept { return observerAudioPriorityPackets_; }
     std::uint64_t observerAudioPriorityMaxDistance() const noexcept { return observerAudioPriorityMaxDistance_; }
     bool observerDeadlineScheduling() const noexcept { return observerDeadlineScheduling_; }
+    bool observerNativeDtsGuard() const noexcept { return observerNativeDtsGuard_; }
+    std::uint64_t observerDtsAcceptedPhases() const noexcept { return observerPcrClock_.acceptedNativePhases(); }
+    std::uint64_t observerDtsRejectedPhases() const noexcept { return observerDtsRejectedPhases_; }
+    std::uint64_t observerFallbackAudioPackets() const noexcept { return observerFallbackAudioPackets_; }
+    std::uint64_t observerGuardHeadTsBytes() const noexcept { return observerGuardHeadTsBytes_; }
+    std::uint64_t observerDeadlineViolations() const noexcept { return observerDeadlineViolations_; }
     std::int64_t observerPcrLastPhaseUs() const noexcept { return observerPcrClock_.lastPhaseTicks() / 27LL; }
     ObserverPesDeadline::Stats observerVideoDeadline() const noexcept { return observerPesDeadline_.video(); }
     ObserverPesDeadline::Stats observerAudioDeadline() const noexcept { return observerPesDeadline_.audio(); }
@@ -232,13 +240,21 @@ private:
     const bool adaptiveObserverTimeline_;
     const bool observerPcrSmoothing_;
     const bool observerDeadlineScheduling_;
+    const bool observerNativeDtsGuard_;
+    std::uint64_t observerDtsRejectedPhases_ = 0, observerFallbackAudioPackets_ = 0;
+    std::uint64_t observerGuardHeadTsBytes_ = 0, observerDeadlineViolations_ = 0;
+    bool observerDeadlineUnsafe_ = false, observerFallbackAnchorValid_ = false;
+    std::uint64_t observerFallbackPcr_ = 0, observerFallbackSlot_ = 0;
+    bool nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept;
+    bool trustedFallbackPcr(std::uint64_t& now) const noexcept;
+    void observeDeadlinePacket(const Packet& packet, std::uint64_t now) noexcept;
     ObserverAudioPriority observerAudioPriority_;
     std::uint64_t observerAudioPriorityPackets_ = 0;
     std::uint64_t observerAudioPriorityMaxDistance_ = 0;
     ObserverPcrClock observerPcrClock_;
     ObserverPesDeadline observerPesDeadline_;
     std::uint64_t observerPrefetchedPackets_ = 0;
-    struct ObserverPcrAnchor { std::uint64_t ticks; bool discontinuity; };
+    struct ObserverPcrAnchor { std::uint64_t ticks, index; bool discontinuity, nativeVideo; };
     std::deque<ObserverPcrAnchor> observerPcrLookahead_;
     std::uint64_t observerPcrMaxGapSlots_ = 0;
     std::uint64_t observerPcrDeferredSlots_ = 0;

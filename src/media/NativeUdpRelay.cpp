@@ -1200,7 +1200,10 @@ void NativeUdpRelay::run() {
                         dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
                             config_.streamId,
                             std::getenv("DVBSTREAMER5_OBSERVER_PCR_SMOOTH_STREAM_IDS")),
-                    true); // V654 deadline scheduler is gated by the same selector
+                    true, // V654 deadline scheduler
+                    dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                        config_.streamId,
+                        std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")));
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing per-tile CBR buffer control
@@ -1326,6 +1329,7 @@ void NativeUdpRelay::run() {
                       << (observedCbrPacer->sourcePllMode() ? 1 : 0)
                       << " pcr_smoothing=" << (observedCbrPacer->observerPcrSmoothingRequested() ? 1 : 0)
                       << " deadline_scheduler=" << (observedCbrPacer->observerDeadlineScheduling() ? 1 : 0)
+                      << " native_dts_guard=" << (observedCbrPacer->observerNativeDtsGuard() ? 1 : 0)
                       << std::endl;
         } catch (const std::exception& exception) {
             {
@@ -1370,6 +1374,7 @@ void NativeUdpRelay::run() {
                 pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0,
                 pcrPrefetched = 0, audioPriorityPackets = 0, audioPriorityDistance = 0;
             std::int64_t pcrLastPhaseUs = 0;
+            std::uint64_t dtsAccepted=0,dtsRejected=0,fallbackAudio=0,guardHeadBytes=0,deadlineViolations=0;
             dvbstreamer5::media::mpegts::ObserverPesDeadline::Stats videoDeadline, audioDeadline;
             {
 
@@ -1460,6 +1465,11 @@ void NativeUdpRelay::run() {
                     audioPriorityPackets = observedCbrPacer->observerAudioPriorityPackets();
                     audioPriorityDistance = observedCbrPacer->observerAudioPriorityMaxDistance();
                     pcrLastPhaseUs = observedCbrPacer->observerPcrLastPhaseUs();
+                    dtsAccepted=observedCbrPacer->observerDtsAcceptedPhases();
+                    dtsRejected=observedCbrPacer->observerDtsRejectedPhases();
+                    fallbackAudio=observedCbrPacer->observerFallbackAudioPackets();
+                    guardHeadBytes=observedCbrPacer->observerGuardHeadTsBytes();
+                    deadlineViolations=observedCbrPacer->observerDeadlineViolations();
                     videoDeadline = observedCbrPacer->observerVideoDeadline();
                     audioDeadline = observedCbrPacer->observerAudioDeadline();
                 }
@@ -1490,6 +1500,11 @@ void NativeUdpRelay::run() {
                         << " audio_priority_packets=" << audioPriorityPackets
                         << " audio_priority_max_distance=" << audioPriorityDistance
                         << " last_phase_us=" << pcrLastPhaseUs
+                        << " dts_accepted_phases=" << dtsAccepted
+                        << " dts_rejected_phases=" << dtsRejected
+                        << " fallback_audio_packets=" << fallbackAudio
+                        << " guard_head_ts_bytes=" << guardHeadBytes
+                        << " deadline_violations=" << deadlineViolations
                         << " video_pes=" << videoDeadline.completed
                         << " video_pes_late=" << videoDeadline.late
                         << " video_pes_max_ts_bytes=" << videoDeadline.maxTsBytes

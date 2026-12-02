@@ -28,7 +28,8 @@ constexpr std::uint64_t kControllerStepDivisor = 400ULL;   // legacy fixed-CBR o
 
 CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
                        bool smoothOutputPcr, bool adaptiveObserverTimeline,
-                       bool observerPcrSmoothing, bool observerDeadlineScheduling)
+                       bool observerPcrSmoothing, bool observerDeadlineScheduling,
+                       bool observerNativeDtsGuard)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
@@ -38,6 +39,7 @@ CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
       observerPcrSmoothing_(observerPcrSmoothing && adaptiveObserverTimeline_ &&
           !outputPcrSmoothing_),
       observerDeadlineScheduling_(observerDeadlineScheduling && observerPcrSmoothing_),
+      observerNativeDtsGuard_(observerNativeDtsGuard && observerDeadlineScheduling_),
       wisiReservoirAssist_(targetBitrate % 1000ULL == 809ULL),
       targetBitrate_(std::clamp(
           decodeTargetBitrate(targetBitrate), kMinimumBitrate, kMaximumBitrate)) {
@@ -68,7 +70,7 @@ bool CbrTsPacer::enqueueAt(
     if (!canEnqueue(packet)) return false;
 
     queuedPackets_.push_back(packet);
-    if (observerDeadlineScheduling_ && !observerPcrClock_.guardTripped())
+    if (observerDeadlineScheduling_ && (!observerPcrClock_.guardTripped() || observerNativeDtsGuard_))
         observerAudioPriority_.enqueue(packet, totalUsefulPackets_);
     ++totalUsefulPackets_;
     observeArrival(arrivalTime);
@@ -200,10 +202,14 @@ bool CbrTsPacer::emitDatagram(
                     targetBitrate_ > ObserverPcrClock::kExtraBitrate &&
                     sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate &&
                     queuedBytes() < 7U * 1024U * 1024U;
+                const bool dtsFits = observerNativeDtsGuard_ && !observerDeadlineUnsafe_ &&
+                    nativeDtsFits(emittedUsefulPackets_,
+                        observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
                 if ((!emitUseful || reserveSlot) && !observerPcrLookahead_.empty() &&
+                    !observerDeadlineUnsafe_ &&
                     observerPcrClock_.canInsert(outputSlotCounter_, targetBitrate_,
                         observerPcrLookahead_.front().ticks,
-                        observerPcrLookahead_.front().discontinuity)) {
+                        observerPcrLookahead_.front().discontinuity, dtsFits)) {
                     CbrOutputPcrSmoothingPolicy::makeClockOnly(packet, referencePcrPid_,
                         lastReferencePayloadCc_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
@@ -222,8 +228,14 @@ bool CbrTsPacer::emitDatagram(
         // eligible packet of the audio PID can move. Never move a reference
         // PID packet. A tombstone preserves source indexing and is skipped
         // on the normal FIFO path, including after a guard trips.
+        std::uint64_t audioClock = 0;
+        const bool primaryAudioClock = observerPcrClock_.active() && !observerDeadlineUnsafe_;
+        const bool fallbackAudioClock = observerNativeDtsGuard_ &&
+            observerPcrClock_.guardTripped() && trustedFallbackPcr(audioClock);
+        if (primaryAudioClock)
+            audioClock = observerPcrClock_.predict(outputSlotCounter_, targetBitrate_);
         if (observerDeadlineScheduling_ && observerTimelineActive_ &&
-            observerPcrClock_.active() && scheduled && !queuedPackets_.empty()) {
+            (primaryAudioClock || fallbackAudioClock) && scheduled && !queuedPackets_.empty()) {
             std::uint64_t headTicks = 0;
             bool headReset = false;
             const bool realPcrDue = emitUseful &&
@@ -231,7 +243,7 @@ bool CbrTsPacer::emitDatagram(
                 readPcr(queuedPackets_.front(), headTicks, headReset);
             if (!realPcrDue) {
                 const auto idx = observerAudioPriority_.choose(emittedUsefulPackets_,
-                    observerPcrClock_.predict(outputSlotCounter_, targetBitrate_), targetBitrate_);
+                    audioClock, targetBitrate_);
                 if (idx != ObserverAudioPriority::kNone && idx > emittedUsefulPackets_) {
                     const auto distance = idx - emittedUsefulPackets_;
                     if (distance < queuedPackets_.size()) {
@@ -243,8 +255,8 @@ bool CbrTsPacer::emitDatagram(
                             ++observerAudioPriorityPackets_;
                             observerAudioPriorityMaxDistance_ = (std::max)(
                                 observerAudioPriorityMaxDistance_, distance);
-                            observerPesDeadline_.observe(packet,
-                                observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
+                            if (fallbackAudioClock) ++observerFallbackAudioPackets_;
+                            else observeDeadlinePacket(packet, audioClock);
                             ++lastDatagramUsefulPackets_;
                             ++outputSlotCounter_;
                             continue;
@@ -269,19 +281,41 @@ bool CbrTsPacer::emitDatagram(
                 bool discontinuity = false;
                 if (readPcr(packet, pcrTicks, discontinuity)) {
                     if (observerPcrSmoothing_) {
+                        const auto originalIndex = emittedUsefulPackets_ - 1ULL;
+                        const bool fit = observerNativeDtsGuard_ && !observerDeadlineUnsafe_ &&
+                            nativeDtsFits(originalIndex,
+                                observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
+                        const auto bracketBytes = observerPcrLookahead_.size() >= 2 &&
+                            observerPcrLookahead_[0].index == originalIndex &&
+                            observerPcrLookahead_[1].index > originalIndex
+                                ? (observerPcrLookahead_[1].index-originalIndex)*188ULL : 0ULL;
                         if (!observerPcrLookahead_.empty()) observerPcrLookahead_.pop_front();
                         if (observerTimelineActive_ && !observerPcrClock_.guardTripped()) {
                             const auto result = observerPcrClock_.observe(pcrTicks,
-                                outputSlotCounter_, targetBitrate_, discontinuity);
+                                outputSlotCounter_, targetBitrate_, discontinuity,
+                                fit, observerDeadlineUnsafe_);
                             if (discontinuity || result.guard) observerPesDeadline_.resetOpen();
+                            if (discontinuity) observerDeadlineUnsafe_ = false;
                             if (result.guard) {
                                 // Explicitly signal the return to original PCR
                                 // rather than silently jumping the receiver STC.
                                 packet[5] |= 0x80U;
-                                observerPcrLookahead_.clear();
+                                if (observerNativeDtsGuard_) {
+                                    observerGuardHeadTsBytes_ = bracketBytes;
+                                    if (observerPcrClock_.lastPhaseTicks() >
+                                        static_cast<std::int64_t>(ObserverPcrClock::kMaxPhaseTicks) && !fit)
+                                        ++observerDtsRejectedPhases_;
+                                } else observerPcrLookahead_.clear();
                             } else if (result.ticks != pcrTicks) {
                                 writePcr(packet, result.ticks);
                             }
+                        }
+                        if (observerNativeDtsGuard_ && observerPcrClock_.guardTripped()) {
+                            observerFallbackPcr_ = pcrTicks;
+                            observerFallbackSlot_ = outputSlotCounter_;
+                            // Don't extrapolate from the discontinuity emitted
+                            // at the guard transition or an original reset.
+                            observerFallbackAnchorValid_ = (packet[5] & 0x80U) == 0;
                         }
                         noteObserverPcr();
                     } else {
@@ -291,7 +325,7 @@ bool CbrTsPacer::emitDatagram(
                 }
             }
             if (observerPcrSmoothing_ && observerPcrClock_.active()) {
-                observerPesDeadline_.observe(packet,
+                observeDeadlinePacket(packet,
                     observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
             }
             ++lastDatagramUsefulPackets_;
@@ -463,6 +497,38 @@ void CbrTsPacer::observeArrival(
     arrivalWindowPackets_ = 0;
 }
 
+bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept {
+    if (observerPcrLookahead_.size() < 2) return false;
+    const auto& first = observerPcrLookahead_[0];
+    const auto& second = observerPcrLookahead_[1];
+    if (!first.nativeVideo || !second.nativeVideo || first.discontinuity ||
+        second.discontinuity || first.index < head || second.index <= first.index) return false;
+    const auto step = ObserverNativeDtsGuard::delta(second.ticks, first.ticks);
+    if (step <= 0 || step > static_cast<std::int64_t>(ObserverNativeDtsGuard::kHz)) return false;
+    return ObserverNativeDtsGuard::fits(now, first.ticks, second.index-head, targetBitrate_);
+}
+
+bool CbrTsPacer::trustedFallbackPcr(std::uint64_t& now) const noexcept {
+    if (!observerFallbackAnchorValid_ || observerPcrLookahead_.empty() ||
+        observerPcrLookahead_.front().discontinuity) return false;
+    const auto elapsed = static_cast<std::uint64_t>(
+        static_cast<unsigned __int128>(outputSlotCounter_-observerFallbackSlot_)*1504ULL*
+        ObserverNativeDtsGuard::kHz/targetBitrate_);
+    now = (observerFallbackPcr_+elapsed%ObserverNativeDtsGuard::kWrap)%ObserverNativeDtsGuard::kWrap;
+    return ObserverNativeDtsGuard::fallbackTrusted(observerFallbackPcr_,
+        observerPcrLookahead_.front().ticks, now, elapsed);
+}
+
+void CbrTsPacer::observeDeadlinePacket(const Packet& packet, std::uint64_t now) noexcept {
+    observerPesDeadline_.observe(packet, now);
+    if (observerNativeDtsGuard_ && observerPesDeadline_.packetLeadValid() &&
+        (observerPesDeadline_.packetLeadUs() < 0 || observerPesDeadline_.packetLeadUs() > 1000000LL)) {
+        ++observerDeadlineViolations_;
+        // No synthetic PCR until a real reference can signal fallback.
+        observerDeadlineUnsafe_ = true;
+    }
+}
+
 void CbrTsPacer::noteObserverPcr() noexcept {
     if (haveOutputReferencePcr_) {
         observerPcrMaxGapSlots_ = (std::max)(observerPcrMaxGapSlots_,
@@ -485,8 +551,9 @@ void CbrTsPacer::observeSourcePcr(const Packet& packet) noexcept {
         return;
     }
 
-    if (observerPcrSmoothing_ && !observerPcrClock_.guardTripped())
-        observerPcrLookahead_.push_back({pcrTicks, discontinuity});
+    if (observerPcrSmoothing_ && (!observerPcrClock_.guardTripped() || observerNativeDtsGuard_))
+        observerPcrLookahead_.push_back({pcrTicks, totalUsefulPackets_-1ULL,
+            discontinuity, observerNativeDtsGuard_ && ObserverNativeDtsGuard::nativeVideo(packet,pcrTicks)});
     if (sourceTimelinePacing_ || adaptiveObserverTimeline_)
         sourceSchedule_.observe(totalUsefulPackets_ - 1ULL, pcrTicks, discontinuity);
 

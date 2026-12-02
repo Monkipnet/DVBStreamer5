@@ -35,6 +35,7 @@ public:
     std::uint64_t maxPhaseTicks() const noexcept { return maxPhaseTicks_; }
     std::uint64_t restamped() const noexcept { return restamped_; }
     std::int64_t lastPhaseTicks() const noexcept { return lastPhaseTicks_; }
+    std::uint64_t acceptedNativePhases() const noexcept { return acceptedNativePhases_; }
 
     std::uint64_t predict(std::uint64_t slot, std::uint64_t bitrate) const noexcept {
         if (bitrate == 0 || slot < anchorSlot_) return anchorTicks_;
@@ -52,16 +53,18 @@ public:
     }
 
     bool canInsert(std::uint64_t slot, std::uint64_t bitrate,
-                   std::uint64_t nextSourceTicks, bool nextDiscontinuity) const noexcept {
+                   std::uint64_t nextSourceTicks, bool nextDiscontinuity,
+                   bool nativeDtsFits = false) const noexcept {
         // Do not fabricate PCR in a source outage or across a known clock reset.
         // The caller must have the next original PCR in the queued transport.
         return active() && !nextDiscontinuity &&
-            signedDelta(predict(slot, bitrate), nextSourceTicks) <=
-                static_cast<std::int64_t>(kMaxPhaseTicks);
+            (nativeDtsFits || signedDelta(predict(slot, bitrate), nextSourceTicks) <=
+                static_cast<std::int64_t>(kMaxPhaseTicks));
     }
 
     Result observe(std::uint64_t sourceTicks, std::uint64_t slot,
-                   std::uint64_t bitrate, bool discontinuity) noexcept {
+                   std::uint64_t bitrate, bool discontinuity,
+                   bool nativeDtsFits = false, bool deadlineUnsafe = false) noexcept {
         sourceTicks %= kWrap;
         if (guardTripped_) return {sourceTicks, false};
         if (!anchored_ || discontinuity) {
@@ -69,6 +72,7 @@ public:
             anchorTicks_ = sourceTicks;
             anchorSlot_ = slot;
             lastPhaseTicks_ = 0;
+            previousSourceTicks_ = sourceTicks;
             return {sourceTicks, false};
         }
         const auto candidate = predict(slot, bitrate);
@@ -76,10 +80,18 @@ public:
         lastPhaseTicks_ = phase;
         const auto magnitude = static_cast<std::uint64_t>(phase < 0 ? -phase : phase);
         if (magnitude > maxPhaseTicks_) maxPhaseTicks_ = magnitude;
-        if (magnitude > kMaxPhaseTicks) {
+        // Positive phase can be a late physical placement of a native
+        // DTS-minus-500-ms reference, not an invalid receiver clock.
+        // Only a verified complete upcoming bracket may permit this case.
+        const auto sourceStep = signedDelta(sourceTicks, previousSourceTicks_);
+        previousSourceTicks_ = sourceTicks;
+        const bool exception = phase > static_cast<std::int64_t>(kMaxPhaseTicks) &&
+            nativeDtsFits && sourceStep > 0 && sourceStep <= static_cast<std::int64_t>(kHz);
+        if (deadlineUnsafe || (magnitude > kMaxPhaseTicks && !exception)) {
             guardTripped_ = true;
             return {sourceTicks, true};
         }
+        if (exception) ++acceptedNativePhases_;
         if (candidate != sourceTicks) ++restamped_;
         return {candidate, false};
     }
@@ -94,6 +106,7 @@ private:
     std::uint64_t anchorTicks_ = 0, anchorSlot_ = 0;
     std::uint64_t maxPhaseTicks_ = 0, restamped_ = 0;
     std::int64_t lastPhaseTicks_ = 0;
+    std::uint64_t previousSourceTicks_ = 0, acceptedNativePhases_ = 0;
 };
 
 } // namespace dvbstreamer5::media::mpegts

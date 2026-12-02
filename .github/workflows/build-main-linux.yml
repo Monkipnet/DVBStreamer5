@@ -82,7 +82,11 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_audio_priority_v654.cpp -o /tmp/observer-audio-v654
           /tmp/observer-audio-v654
-      - name: V654 adaptive periodic and urgent audio observer regression
+      - name: V655 native DTS budget guard
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_native_dts_guard_v655.cpp -o /tmp/native-dts-v655
+          /tmp/native-dts-v655
+      - name: V655 adaptive periodic and urgent audio observer regression
         run: |
           c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
           /tmp/observer-pcr-v650

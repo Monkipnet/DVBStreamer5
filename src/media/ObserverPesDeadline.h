@@ -20,9 +20,12 @@ public:
     };
     const Stats& video() const noexcept { return stats_[0]; }
     const Stats& audio() const noexcept { return stats_[1]; }
-    void resetOpen() noexcept { tracks_ = {}; }
+    void resetOpen() noexcept { tracks_ = {}; packetLeadValid_ = false; }
+    bool packetLeadValid() const noexcept { return packetLeadValid_; }
+    std::int64_t packetLeadUs() const noexcept { return packetLeadUs_; }
 
     void observe(const TsPacket& p, std::uint64_t pcr) noexcept {
+        packetLeadValid_ = false;
         if (p[0] != 0x47 || (p[1] & 0x80U) || (p[3] & 0xc0U) || !(p[3] & 0x10U)) return;
         std::size_t offset = 4;
         if (p[3] & 0x20U) offset += 1U + p[4];
@@ -54,6 +57,8 @@ public:
             if (!t.active || t.pid != pid) continue;
             ++t.packets;
             t.endUs = lead(t.dtsTicks, pcr);
+            packetLeadValid_ = true;
+            packetLeadUs_ = t.endUs;
         }
     }
 
@@ -83,6 +88,8 @@ private:
         }
         t = {};
     }
+    bool packetLeadValid_ = false;
+    std::int64_t packetLeadUs_ = 0;
     std::array<Track, 2> tracks_{};
     std::array<Stats, 2> stats_{};
 };
