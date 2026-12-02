@@ -6,6 +6,7 @@
 #include "media/ObserverClockRecovery.h"
 #include "media/ObserverPcrClock.h"
 #include "media/ObserverPesDeadline.h"
+#include "media/ObserverAudioPriority.h"
 
 #include <array>
 #include <chrono>
@@ -31,7 +32,8 @@ public:
     explicit CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing = false,
                         bool smoothOutputPcr = false,
                         bool adaptiveObserverTimeline = false,
-                        bool observerPcrSmoothing = false);
+                        bool observerPcrSmoothing = false,
+                        bool observerDeadlineScheduling = false);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -86,6 +88,9 @@ public:
     }
     std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
     std::uint64_t observerPrefetchedPackets() const noexcept { return observerPrefetchedPackets_; }
+    std::uint64_t observerAudioPriorityPackets() const noexcept { return observerAudioPriorityPackets_; }
+    std::uint64_t observerAudioPriorityMaxDistance() const noexcept { return observerAudioPriorityMaxDistance_; }
+    bool observerDeadlineScheduling() const noexcept { return observerDeadlineScheduling_; }
     std::int64_t observerPcrLastPhaseUs() const noexcept { return observerPcrClock_.lastPhaseTicks() / 27LL; }
     ObserverPesDeadline::Stats observerVideoDeadline() const noexcept { return observerPesDeadline_.video(); }
     ObserverPesDeadline::Stats observerAudioDeadline() const noexcept { return observerPesDeadline_.audio(); }
@@ -226,6 +231,10 @@ private:
     // V650: observer-only adaptive PCR lookahead, initially legacy rate pacing.
     const bool adaptiveObserverTimeline_;
     const bool observerPcrSmoothing_;
+    const bool observerDeadlineScheduling_;
+    ObserverAudioPriority observerAudioPriority_;
+    std::uint64_t observerAudioPriorityPackets_ = 0;
+    std::uint64_t observerAudioPriorityMaxDistance_ = 0;
     ObserverPcrClock observerPcrClock_;
     ObserverPesDeadline observerPesDeadline_;
     std::uint64_t observerPrefetchedPackets_ = 0;

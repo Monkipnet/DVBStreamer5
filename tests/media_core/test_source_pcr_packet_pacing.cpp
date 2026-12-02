@@ -374,7 +374,65 @@ static void observerPcrGuard() {
     require(!pacer.observerPcrSmoothingActive(), "guard must disable clock");
 }
 
+// V654: audio packets are urgent near the end of a video PCR bracket.
+ // The native queue contains multiple seconds of future packets. Check
+ // the exact bytes and order independently on each elementary PID.
+static void observerAudioPriorityIntegration() {
+    constexpr std::uint64_t rate=4000000ULL, base=2ULL*kHz;
+    CbrTsPacer pacer(rate+799ULL,false,false,true,true,true);
+    const auto epoch=Clock::time_point(std::chrono::seconds(1));
+    std::deque<Packet> videos,audios;
+    std::uint64_t produced=0, videoIndex=0, audioIndex=0, actualVideo=0, actualAudio=0;
+    for (std::uint64_t dg=0;dg<4000;++dg) {
+        const auto elapsed=dg*1316ULL*8ULL*1000000000ULL/rate;
+        const auto targetFrames=(3000000000ULL+elapsed)/40000000ULL+1;
+        while (produced<targetFrames) {
+            const auto ticks=base+produced*kHz/25ULL;
+            for(unsigned j=0;j<78;++j) {
+                auto p=packet(videoIndex++,ticks,j==0);
+                if(j!=0) p[1]&=~0x40U;
+                require(pacer.enqueueAt(p,epoch+std::chrono::milliseconds(produced*40)), "V654 video enqueue");
+                videos.push_back(p);
+            }
+            for(unsigned j=0;j<2;++j) {
+                // First PES establishes the audio PID before any priority is allowed.
+                // Give that startup PES enough ordinary FIFO decode lead.
+                auto p=packet(audioIndex++,ticks-40000ULL*300ULL+
+                    (produced==0?kHz/20ULL:kHz/100ULL),false);
+                p[2]=1; p[7]=0xc0;
+                require(pacer.enqueueAt(p,epoch+std::chrono::milliseconds(produced*40)), "V654 audio enqueue");
+                audios.push_back(p);
+            }
+            ++produced;
+        }
+        if(dg==0) pacer.reanchorDeadline(epoch+std::chrono::seconds(3));
+        CbrDatagram out;
+        require(pacer.nextDatagram(pacer.nextDeadline(),out),"V654 physical datagram");
+        for(auto p:out) {
+            if(CbrTsPacer::sourcePacketIsNull(p)||(p[3]&0x30U)==0x20U) continue;
+            if(p[2]==1) {
+                require(!audios.empty() && audios.front()==p,"V654 lost/duplicated/reordered audio");
+                audios.pop_front();++actualAudio;
+            } else {
+                require(!videos.empty(),"V654 extra video");
+                auto src=videos.front();videos.pop_front();
+                if((p[3]&0x20U)&&p[4]>=7&&(p[5]&0x10U)) std::copy_n(src.begin()+6,6,p.begin()+6);
+                require(p==src,"V654 changed video payload/CC/order");++actualVideo;
+            }
+        }
+    }
+    require(actualVideo>10000 && actualAudio>200,"V654 media did not flow");
+    require(pacer.observerAudioPriorityPackets()>0,"V654 urgent audio was not prioritized");
+    require(pacer.observerAudioDeadline().late==0,"V654 late audio in feasible fixture");
+    require(pacer.observerPcrSmoothingActive() && !pacer.observerPcrGuardTripped(),"V654 guard in feasible fixture");
+    require(pacer.observerPcrMaxGapUs()<=21000,"V654 PCR periodicity");
+    require(pacer.queuedBytes()<3U*1024U*1024U,"V654 queue capacity");
+    std::cout<<"V654 integration: priority="<<pacer.observerAudioPriorityPackets()
+             <<" video="<<actualVideo<<" audio="<<actualAudio<<"\n";
+}
+
 int main() {
+    observerAudioPriorityIntegration();
     observerPeriodicPcr(5300000ULL, 4400000ULL);
     observerPeriodicPcr(4000000ULL, 3300000ULL);
     observerPcrGuard();

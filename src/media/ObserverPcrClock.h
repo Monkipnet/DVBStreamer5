@@ -43,6 +43,14 @@ public:
         return (anchorTicks_ + elapsed % kWrap) % kWrap;
     }
 
+    // V654: do not let lookahead move a real PCR too far ahead of its
+    // source phase; leave a margin to the unchanged 250-ms guard.
+    bool permitsEarlyOriginal(std::uint64_t slot, std::uint64_t bitrate,
+                              std::uint64_t sourceTicks) const noexcept {
+        return !active() || signedDelta(predict(slot, bitrate), sourceTicks) >=
+            -static_cast<std::int64_t>(kHz * 230ULL / 1000ULL);
+    }
+
     bool canInsert(std::uint64_t slot, std::uint64_t bitrate,
                    std::uint64_t nextSourceTicks, bool nextDiscontinuity) const noexcept {
         // Do not fabricate PCR in a source outage or across a known clock reset.

@@ -78,7 +78,11 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_burst_v653.cpp -o /tmp/observer-burst-v653
           /tmp/observer-burst-v653
-      - name: V653 adaptive and periodic observer PCR regression
+      - name: V654 bounded urgent audio packet scheduler
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_audio_priority_v654.cpp -o /tmp/observer-audio-v654
+          /tmp/observer-audio-v654
+      - name: V654 adaptive periodic and urgent audio observer regression
         run: |
           c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
           /tmp/observer-pcr-v650

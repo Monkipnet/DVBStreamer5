@@ -28,7 +28,7 @@ constexpr std::uint64_t kControllerStepDivisor = 400ULL;   // legacy fixed-CBR o
 
 CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
                        bool smoothOutputPcr, bool adaptiveObserverTimeline,
-                       bool observerPcrSmoothing)
+                       bool observerPcrSmoothing, bool observerDeadlineScheduling)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
@@ -37,6 +37,7 @@ CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
           !sourceTimelinePacing_ && targetBitrate % 1000ULL != 809ULL),
       observerPcrSmoothing_(observerPcrSmoothing && adaptiveObserverTimeline_ &&
           !outputPcrSmoothing_),
+      observerDeadlineScheduling_(observerDeadlineScheduling && observerPcrSmoothing_),
       wisiReservoirAssist_(targetBitrate % 1000ULL == 809ULL),
       targetBitrate_(std::clamp(
           decodeTargetBitrate(targetBitrate), kMinimumBitrate, kMaximumBitrate)) {
@@ -67,6 +68,8 @@ bool CbrTsPacer::enqueueAt(
     if (!canEnqueue(packet)) return false;
 
     queuedPackets_.push_back(packet);
+    if (observerDeadlineScheduling_ && !observerPcrClock_.guardTripped())
+        observerAudioPriority_.enqueue(packet, totalUsefulPackets_);
     ++totalUsefulPackets_;
     observeArrival(arrivalTime);
     observeSourcePcr(packet);
@@ -110,6 +113,16 @@ bool CbrTsPacer::emitDatagram(
 
     lastDatagramUsefulPackets_ = 0;
     for (Packet& packet : datagram) {
+        // V654: retire already transmitted audio at its original FIFO
+        // position without spending a physical TS slot. The logical index
+        // remains in the ORIGINAL PCR schedule's coordinate system.
+        if (observerDeadlineScheduling_) {
+            while (!queuedPackets_.empty() && queuedPackets_.front()[0] == 0) {
+                queuedPackets_.pop_front();
+                ++emittedUsefulPackets_;
+            }
+            observerAudioPriority_.retireBefore(emittedUsefulPackets_);
+        }
         // V515 opt-in: the original PCR is carried once per encoded video AU.
         // A 150-KiB P-frame takes ~154 ms at 8 Mbit/s, so a nominal 40-ms
         // source-PCR interval can leave WISI without a PCR for >100 ms.
@@ -147,7 +160,19 @@ bool CbrTsPacer::emitDatagram(
             // returns to the unchanged V651 useful-packet schedule.
             emitUseful = !queuedPackets_.empty() && sourceSchedule_.due(
                 emittedUsefulPackets_, outputSlotCounter_, targetBitrate_,
-                observerPcrSmoothing_ && observerPcrClock_.active(), &prefetched);
+                observerPcrSmoothing_ && observerPcrClock_.active(), &prefetched,
+                observerDeadlineScheduling_);
+            if (observerDeadlineScheduling_ && prefetched && emitUseful &&
+                packetPid(queuedPackets_.front()) == referencePcrPid_) {
+                std::uint64_t sourcePcr = 0;
+                bool reset = false;
+                if (readPcr(queuedPackets_.front(), sourcePcr, reset) &&
+                    (reset || !observerPcrClock_.permitsEarlyOriginal(
+                        outputSlotCounter_, targetBitrate_, sourcePcr))) {
+                    emitUseful = false;
+                    prefetched = false;
+                }
+            }
         } else {
             usefulToken_ += pace;
             if (!queuedPackets_.empty() && usefulToken_ >= targetBitrate_) {
@@ -191,6 +216,43 @@ bool CbrTsPacer::emitDatagram(
             }
         }
 
+        // PCR insertion above has first priority. Real due reference PCR
+        // also wins. Otherwise an urgent queued MP3/AAC packet may use this
+        // slot, even when the video FIFO head is not due. Only the first
+        // eligible packet of the audio PID can move. Never move a reference
+        // PID packet. A tombstone preserves source indexing and is skipped
+        // on the normal FIFO path, including after a guard trips.
+        if (observerDeadlineScheduling_ && observerTimelineActive_ &&
+            observerPcrClock_.active() && scheduled && !queuedPackets_.empty()) {
+            std::uint64_t headTicks = 0;
+            bool headReset = false;
+            const bool realPcrDue = emitUseful &&
+                packetPid(queuedPackets_.front()) == referencePcrPid_ &&
+                readPcr(queuedPackets_.front(), headTicks, headReset);
+            if (!realPcrDue) {
+                const auto idx = observerAudioPriority_.choose(emittedUsefulPackets_,
+                    observerPcrClock_.predict(outputSlotCounter_, targetBitrate_), targetBitrate_);
+                if (idx != ObserverAudioPriority::kNone && idx > emittedUsefulPackets_) {
+                    const auto distance = idx - emittedUsefulPackets_;
+                    if (distance < queuedPackets_.size()) {
+                        auto& candidate = queuedPackets_[static_cast<std::size_t>(distance)];
+                        if (candidate[0] == kSyncByte && packetPid(candidate) != referencePcrPid_) {
+                            packet = candidate;
+                            candidate[0] = 0;
+                            observerAudioPriority_.emittedEarly(idx);
+                            ++observerAudioPriorityPackets_;
+                            observerAudioPriorityMaxDistance_ = (std::max)(
+                                observerAudioPriorityMaxDistance_, distance);
+                            observerPesDeadline_.observe(packet,
+                                observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
+                            ++lastDatagramUsefulPackets_;
+                            ++outputSlotCounter_;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         if (emitUseful) {
             packet = queuedPackets_.front();
             queuedPackets_.pop_front();

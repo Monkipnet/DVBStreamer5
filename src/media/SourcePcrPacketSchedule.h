@@ -57,7 +57,8 @@ public:
     }
 
     bool due(std::uint64_t index, std::uint64_t slot, std::uint64_t bitrate,
-             bool anticipateBursts = false, bool* advanced = nullptr) {
+             bool anticipateBursts = false, bool* advanced = nullptr,
+             bool extendedBurstLookahead = false) {
         if (advanced) *advanced = false;
         if (!ready() || anchors_.empty() || bitrate == 0) return false;
         discardBefore(index);
@@ -93,17 +94,19 @@ public:
         // Work backwards from the upcoming anchor's nominal slot and reserve
         // enough physical slots to reach it in FIFO order, including PCR-only
         // overhead. This is bounded prefetch, not an unrestricted PCR PLL.
+        const auto advanceTicks = extendedBurstLookahead ? kHz * 225ULL / 1000ULL : kHz / 5ULL;
         if (!anticipateBursts || nominal - elapsed >
-                static_cast<unsigned __int128>(kHz / 5ULL) * bitrate)
-            return false; // never advance the nominal packet phase by >200 ms
+                static_cast<unsigned __int128>(advanceTicks) * bitrate)
+            return false; // V654 max 225 ms, old callers retain 200 ms
         const auto periodSlots = bitrate * 20ULL / (1504ULL * 1000ULL);
         if (periodSlots < 2) return false;
         unsigned inspected = 0;
         for (const auto& anchor : anchors_) {
             if (anchor.index <= index) continue;
-            if (anchor.boundary || ++inspected > 64) break;
+            if (anchor.boundary || ++inspected > (extendedBurstLookahead ? 128U : 64U)) break;
             const auto future = static_cast<std::int64_t>(anchor.ticks);
-            if (future - sourceTicks > static_cast<std::int64_t>(kHz)) break;
+            if (future - sourceTicks > static_cast<std::int64_t>(
+                    kHz * (extendedBurstLookahead ? 2ULL : 1ULL))) break;
             const auto remaining = anchor.index - index;
             const auto extra = (remaining + periodSlots - 2ULL) / (periodSlots - 1ULL);
             const auto deadline = future - sourceAnchor_;
