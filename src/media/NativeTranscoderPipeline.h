@@ -3,6 +3,7 @@
 #include "media/Mp2Encoder.h"
 #include <fstream>
 #include "media/Mp3Encoder.h"
+#include "media/Mp3PcmTimeline.h"
 #include "media/NativeCodecRuntime.h"
 #include "media/FfmpegPalPtsClock.h"
 #include "media/NativeVideoSourceCadence.h"
@@ -412,6 +413,7 @@ private:
     bool emitVideo(const codec::EncodedVideoFrame& frame, std::string& error);
     bool emitAudio(const codec::EncodedAudioFrame& frame, std::uint64_t duration90k,
                    std::string& error);
+    bool emitMp3Frames(const std::vector<std::uint8_t>& bytes, std::string& error);
     bool emitCopy(mpegts::DemuxSample&& sample, std::string& error);
     void appendPackets(const std::vector<mpegts::Packet>& packets);
 
@@ -584,8 +586,7 @@ private:
     PtsCorrectingAudioEncoderHandle aacEncoder_;
     std::unique_ptr<Mp2Encoder> mp2Encoder_;
     std::unique_ptr<Mp3Encoder> mp3Encoder_;
-    std::uint64_t mp3NextPts90k_ = 0;
-    bool mp3PtsValid_ = false;
+    Mp3PcmTimeline mp3Timeline_;
     mpegts::ElementaryCodec inputVideoCodec_ = mpegts::ElementaryCodec::Unknown;
     mpegts::ElementaryCodec inputAudioCodec_ = mpegts::ElementaryCodec::Unknown;
     std::uint16_t inputVideoPid_ = 0xffff;

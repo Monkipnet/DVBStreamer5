@@ -198,7 +198,10 @@ static void observerBoundedRecovery() {
 }
 
 
-static void observerAdaptiveTimeline() {
+static void observerAdaptiveTimeline(std::uint64_t rate = 6500000ULL,
+                                     std::uint64_t lowRate = 4200000ULL,
+                                     std::uint64_t highRate = 5900000ULL,
+                                     std::uint64_t startupNs = 1000000000ULL) {
     // The regular zero-buffer observer stays byte-identical with a small
     // queue. There is no startup sleep and no mandatory new reservoir.
     CbrTsPacer regular(4500799ULL), adaptive(4500799ULL, false, false, true);
@@ -218,7 +221,6 @@ static void observerAdaptiveTimeline() {
     // HD observer: one second of queued VBR media models accumulated debt,
     // not an extra startup buffer configured in production. Alternate rates
     // well below the physical CBR capacity. Preserve every source TS packet.
-    constexpr std::uint64_t rate = 6500000ULL;
     CbrTsPacer hd(rate + 799ULL, false, false, true);
     std::deque<Packet> expected;
     std::uint64_t inputNs=0, nextPcr=0, index=0, slots=0, sent=0;
@@ -228,10 +230,10 @@ static void observerAdaptiveTimeline() {
     for (std::uint64_t d=0;;++d) {
         const auto elapsed = d * 1316ULL * 8ULL * 1000000000ULL / rate;
         if (elapsed > 120000000000ULL) break;
-        const auto wall = 1000000000ULL + elapsed;
+        const auto wall = startupNs + elapsed;
         while (inputNs <= wall) {
             const auto usefulRate = ((inputNs / 15000000000ULL) & 1ULL)
-                ? 5900000ULL : 4200000ULL;
+                ? highRate : lowRate;
             const bool withPcr = inputNs >= nextPcr;
             auto p = packet(index++, (kWrap - kHz + inputNs * kHz / 1000000000ULL) % kWrap, withPcr);
             require(hd.enqueueAt(p,epoch + std::chrono::nanoseconds(inputNs)), "HD observer queue overflow");
@@ -258,9 +260,9 @@ static void observerAdaptiveTimeline() {
             minPhase=std::min(minPhase,phase); maxPhase=std::max(maxPhase,phase);
         }
     }
-    require(sent > 300000 && pcrCount > 5000, "HD fixture insufficient coverage");
-    require(maxQueue < 2U*1024U*1024U, "HD observer reservoir grew unexpectedly");
-    require(maxPhase-minPhase < 0.24L, "HD source PCR phase exceeds one TS slot");
+    require(sent > 200000 && pcrCount > 5000, "observer fixture insufficient coverage");
+    require(maxQueue < 3U*1024U*1024U, "observer reservoir grew unexpectedly");
+    require(maxPhase-minPhase < 1504000.0L / rate + 0.002L, "source PCR phase exceeds one TS slot");
     require(hd.sourceOverTargetWindows()==0, "HD fixture exceeds target");
     require(hd.observerLateReanchors()==0, "HD physical schedule changed");
     std::cout << "Adaptive HD observer: queue peak " << maxQueue
@@ -269,6 +271,9 @@ static void observerAdaptiveTimeline() {
 
 int main() {
     observerAdaptiveTimeline();
+    // Three-second transcoder startup reservoir, HD and video-copy SD.
+    observerAdaptiveTimeline(5300000ULL, 3800000ULL, 4950000ULL, 3000000000ULL);
+    observerAdaptiveTimeline(4000000ULL, 2800000ULL, 3600000ULL, 3000000000ULL);
     observerBoundedRecovery();
     observerLateWakeups();
     legacyAndFallback();

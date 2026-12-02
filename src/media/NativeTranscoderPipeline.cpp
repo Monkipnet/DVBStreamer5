@@ -461,8 +461,7 @@ void NativeTranscoderPipeline::reset() {
         aacEncoder_.reset();
         mp2Encoder_.reset();
         mp3Encoder_.reset();
-        mp3NextPts90k_ = 0;
-        mp3PtsValid_ = false;
+        mp3Timeline_ = Mp3PcmTimeline{};
     }
     inputVideoCodec_ = mpegts::ElementaryCodec::Unknown;
     inputAudioCodec_ = mpegts::ElementaryCodec::Unknown;
@@ -2942,27 +2941,21 @@ bool NativeTranscoderPipeline::handleAudio(mpegts::DemuxSample&& sample, std::st
             if (!aacEncoder_->encode(normalized, encoded, error)) return false;
             for (const auto& frame : encoded) if (!emitAudio(frame, 1920, error)) return false;
         } else if (config_.audioCodec == "mp3") {
-            if (!mp3PtsValid_ && normalized.hasPts) {
-                mp3NextPts90k_ = normalized.pts90k;
-                mp3PtsValid_ = true;
-            }
             const std::size_t frames = normalized.samples.size() / 2U;
+            if (!mp3Timeline_.submit(frames, normalized.pts90k, normalized.hasPts)) {
+                error = "native MP3 PCM timing queue exhausted";
+                return false;
+            }
+            if (mp3Timeline_.lastCorrection() != 0 &&
+                (mp3Timeline_.corrections() <= 4 || mp3Timeline_.corrections() % 100U == 0U)) {
+                const std::string line = "NATIVE AUDIO MP3 PCM RESYNC stream_id=" + config_.streamId +
+                    " count=" + std::to_string(mp3Timeline_.corrections()) +
+                    " delta_ms=" + std::to_string(mp3Timeline_.lastCorrection() / 90ULL) + "\n";
+                std::cerr << line;
+            }
             std::vector<std::uint8_t> bytes;
             if (!mp3Encoder_->encodeInterleaved(normalized.samples.data(), frames, bytes, error)) return false;
-            if (!bytes.empty()) {
-                const std::size_t frameBytes = mp3Encoder_->frameSizeBytes();
-                if (frameBytes == 0 || bytes.size() % frameBytes != 0) {
-                    error = "native MP3 encoder returned incomplete MPEG audio frames";
-                    return false;
-                }
-                const std::uint64_t duration = (bytes.size() / frameBytes) * 2160ULL;
-                codec::EncodedAudioFrame frame;
-                frame.data = std::move(bytes);
-                frame.hasPts = mp3PtsValid_;
-                frame.pts90k = mp3NextPts90k_;
-                if (!emitAudio(frame, duration, error)) return false;
-                mp3NextPts90k_ += duration;
-            }
+            if (!emitMp3Frames(bytes, error)) return false;
         } else {
             const std::size_t frames = normalized.samples.size() / 2U;
             std::vector<std::uint8_t> bytes;
@@ -3063,6 +3056,29 @@ bool NativeTranscoderPipeline::emitVideo(const codec::EncodedVideoFrame& frame, 
     enqueueMuxSample(std::move(sample));
     if (failed_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> failLock(failureMutex_); error = failure_; return false;
+    }
+    return true;
+}
+
+bool NativeTranscoderPipeline::emitMp3Frames(const std::vector<std::uint8_t>& bytes,
+                                               std::string& error) {
+    if (bytes.empty()) return true;
+    const std::size_t frameBytes = mp3Encoder_->frameSizeBytes();
+    if (frameBytes == 0 || bytes.size() % frameBytes != 0) {
+        error = "native MP3 encoder returned incomplete MPEG audio frames";
+        return false;
+    }
+    // Keep existing PES grouping except where a PCM clock anchor changes.
+    // LAME may return multiple delayed frames in a single encode/flush call.
+    for (std::size_t offset = 0; offset < bytes.size();) {
+        const auto group = mp3Timeline_.take((bytes.size() - offset) / frameBytes);
+        const auto length = group.count * frameBytes;
+        codec::EncodedAudioFrame frame;
+        frame.data.assign(bytes.begin() + offset, bytes.begin() + offset + length);
+        frame.hasPts = group.valid;
+        frame.pts90k = group.pts;
+        if (!emitAudio(frame, group.count * Mp3PcmTimeline::kFrameTicks, error)) return false;
+        offset += length;
     }
     return true;
 }
@@ -3282,19 +3298,7 @@ bool NativeTranscoderPipeline::flush(std::vector<std::uint8_t>& output, std::str
         if (mp3Encoder_) {
             std::vector<std::uint8_t> bytes;
             if (!mp3Encoder_->finish(bytes, error)) return false;
-            if (!bytes.empty()) {
-                const std::size_t frameBytes = mp3Encoder_->frameSizeBytes();
-                if (frameBytes == 0 || bytes.size() % frameBytes != 0) {
-                    error = "native MP3 flush returned incomplete audio frames";
-                    return false;
-                }
-                const std::uint64_t duration = (bytes.size() / frameBytes) * 2160ULL;
-                codec::EncodedAudioFrame frame; frame.data = std::move(bytes);
-                frame.pts90k = mp3NextPts90k_;
-                frame.hasPts = mp3PtsValid_;
-                if (!emitAudio(frame, duration, error)) return false;
-                mp3NextPts90k_ += duration;
-            }
+            if (!emitMp3Frames(bytes, error)) return false;
         }
     }
     if (!waitForIdle()) {

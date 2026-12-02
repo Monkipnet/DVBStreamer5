@@ -66,7 +66,11 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
-      - name: V650 adaptive observer PCR regression
+      - name: V651 MP3 PCM clock regression
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_mp3_pcm_timeline.cpp -o /tmp/mp3-pcm-v651
+          /tmp/mp3-pcm-v651
+      - name: V651 adaptive observer PCR regression
         run: |
           c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
           /tmp/observer-pcr-v650

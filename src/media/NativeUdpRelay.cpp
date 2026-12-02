@@ -1190,7 +1190,10 @@ void NativeUdpRelay::run() {
                     config_.targetBitrate % 1000ULL == 0ULL
                         ? config_.targetBitrate + 799ULL
                         : config_.targetBitrate,
-                    false, false, !config_.transcodedTransport);
+                    // V651: the already-buffered transcoder also needs
+                    // PCR-bracket scheduling, not the VBR average-rate loop.
+                    // WISI/fixed-PCR exclusions remain in CbrTsPacer.
+                    false, false, true);
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing per-tile CBR buffer control
