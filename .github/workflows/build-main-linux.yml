@@ -70,7 +70,11 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_mp3_pcm_timeline.cpp -o /tmp/mp3-pcm-v651
           /tmp/mp3-pcm-v651
-      - name: V651 adaptive observer PCR regression
+      - name: V652 bounded PCR output clock
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_observer_pcr_clock_v652.cpp -o /tmp/observer-pcr-clock-v652
+          /tmp/observer-pcr-clock-v652
+      - name: V652 adaptive and periodic observer PCR regression
         run: |
           c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
           /tmp/observer-pcr-v650

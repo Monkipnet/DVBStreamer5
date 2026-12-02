@@ -1,0 +1,87 @@
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+namespace dvbstreamer5::media::mpegts {
+
+// V652: bounded experimental output clock for a selected transcoded SPTS.
+// The first emitted source PCR sets the phase. PES timestamps are untouched.
+// A large source/output phase error cannot safely be hidden by restamping:
+// signal a discontinuity on that original PCR and latch off until restart.
+class ObserverPcrClock {
+public:
+    static constexpr std::uint64_t kHz = 27000000ULL;
+    static constexpr std::uint64_t kWrap = (1ULL << 33U) * 300ULL;
+    static constexpr std::uint64_t kMaxPhaseTicks = kHz / 4ULL;
+    static constexpr std::uint64_t kExtraBitrate = 75200ULL;
+
+    struct Result { std::uint64_t ticks; bool guard; };
+
+    static bool selected(std::string_view id, const char* list) noexcept {
+        if (id.empty() || !list) return false;
+        std::string_view remaining(list);
+        while (!remaining.empty()) {
+            const auto comma = remaining.find(',');
+            if (remaining.substr(0, comma) == id) return true;
+            if (comma == std::string_view::npos) break;
+            remaining.remove_prefix(comma + 1);
+        }
+        return false;
+    }
+
+    bool active() const noexcept { return anchored_ && !guardTripped_; }
+    bool guardTripped() const noexcept { return guardTripped_; }
+    std::uint64_t maxPhaseTicks() const noexcept { return maxPhaseTicks_; }
+    std::uint64_t restamped() const noexcept { return restamped_; }
+
+    std::uint64_t predict(std::uint64_t slot, std::uint64_t bitrate) const noexcept {
+        if (bitrate == 0 || slot < anchorSlot_) return anchorTicks_;
+        const auto elapsed = static_cast<std::uint64_t>(
+            static_cast<unsigned __int128>(slot - anchorSlot_) * 1504ULL * kHz / bitrate);
+        return (anchorTicks_ + elapsed % kWrap) % kWrap;
+    }
+
+    bool canInsert(std::uint64_t slot, std::uint64_t bitrate,
+                   std::uint64_t nextSourceTicks, bool nextDiscontinuity) const noexcept {
+        // Do not fabricate PCR in a source outage or across a known clock reset.
+        // The caller must have the next original PCR in the queued transport.
+        return active() && !nextDiscontinuity &&
+            signedDelta(predict(slot, bitrate), nextSourceTicks) <=
+                static_cast<std::int64_t>(kMaxPhaseTicks);
+    }
+
+    Result observe(std::uint64_t sourceTicks, std::uint64_t slot,
+                   std::uint64_t bitrate, bool discontinuity) noexcept {
+        sourceTicks %= kWrap;
+        if (guardTripped_) return {sourceTicks, false};
+        if (!anchored_ || discontinuity) {
+            anchored_ = true;
+            anchorTicks_ = sourceTicks;
+            anchorSlot_ = slot;
+            return {sourceTicks, false};
+        }
+        const auto candidate = predict(slot, bitrate);
+        const auto phase = signedDelta(candidate, sourceTicks);
+        const auto magnitude = static_cast<std::uint64_t>(phase < 0 ? -phase : phase);
+        if (magnitude > maxPhaseTicks_) maxPhaseTicks_ = magnitude;
+        if (magnitude > kMaxPhaseTicks) {
+            guardTripped_ = true;
+            return {sourceTicks, true};
+        }
+        if (candidate != sourceTicks) ++restamped_;
+        return {candidate, false};
+    }
+
+private:
+    static std::int64_t signedDelta(std::uint64_t a, std::uint64_t b) noexcept {
+        const auto forward = (a % kWrap + kWrap - b % kWrap) % kWrap;
+        return forward < kWrap / 2ULL ? static_cast<std::int64_t>(forward)
+            : -static_cast<std::int64_t>(kWrap - forward);
+    }
+    bool anchored_ = false, guardTripped_ = false;
+    std::uint64_t anchorTicks_ = 0, anchorSlot_ = 0;
+    std::uint64_t maxPhaseTicks_ = 0, restamped_ = 0;
+};
+
+} // namespace dvbstreamer5::media::mpegts

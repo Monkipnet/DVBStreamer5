@@ -27,13 +27,16 @@ constexpr std::uint64_t kControllerStepDivisor = 400ULL;   // legacy fixed-CBR o
 } // namespace
 
 CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
-                       bool smoothOutputPcr, bool adaptiveObserverTimeline)
+                       bool smoothOutputPcr, bool adaptiveObserverTimeline,
+                       bool observerPcrSmoothing)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
       outputPcrSmoothing_(smoothOutputPcr && sourceTimelinePacing_),
       adaptiveObserverTimeline_(adaptiveObserverTimeline && sourcePllMode_ &&
           !sourceTimelinePacing_ && targetBitrate % 1000ULL != 809ULL),
+      observerPcrSmoothing_(observerPcrSmoothing && adaptiveObserverTimeline_ &&
+          !outputPcrSmoothing_),
       wisiReservoirAssist_(targetBitrate % 1000ULL == 809ULL),
       targetBitrate_(std::clamp(
           decodeTargetBitrate(targetBitrate), kMinimumBitrate, kMaximumBitrate)) {
@@ -148,12 +151,47 @@ bool CbrTsPacer::emitDatagram(
             }
         }
 
+        // V652: optional PCR-only packets share the same physical slots.
+        // Prefer a NULL slot, but reserve a slot when due and the measured
+        // media rate and queue leave room for <=75.2 kbit/s extra overhead.
+        // Do not consume a source packet or alter the V651 due() schedule.
+        if (observerPcrSmoothing_ && observerTimelineActive_ && scheduled &&
+            observerPcrClock_.active() && haveReferencePayloadCc_ &&
+            haveOutputReferencePcr_ &&
+            CbrOutputPcrSmoothingPolicy::due(outputSlotCounter_,
+                lastOutputReferencePcrSlot_, targetBitrate_)) {
+            std::uint64_t headTicks = 0;
+            bool headReset = false;
+            const bool realPcrDue = emitUseful &&
+                packetPid(queuedPackets_.front()) == referencePcrPid_ &&
+                readPcr(queuedPackets_.front(), headTicks, headReset);
+            if (!realPcrDue) {
+                const bool reserveSlot = sourcePayloadBitrate_ > 0 &&
+                    targetBitrate_ > ObserverPcrClock::kExtraBitrate &&
+                    sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate &&
+                    queuedBytes() < 7U * 1024U * 1024U;
+                if ((!emitUseful || reserveSlot) && !observerPcrLookahead_.empty() &&
+                    observerPcrClock_.canInsert(outputSlotCounter_, targetBitrate_,
+                        observerPcrLookahead_.front().ticks,
+                        observerPcrLookahead_.front().discontinuity)) {
+                    CbrOutputPcrSmoothingPolicy::makeClockOnly(packet, referencePcrPid_,
+                        lastReferencePayloadCc_,
+                        observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
+                    noteObserverPcr();
+                    ++clockOnlyPcrPackets_;
+                    ++outputSlotCounter_;
+                    continue;
+                }
+                ++observerPcrDeferredSlots_;
+            }
+        }
+
         if (emitUseful) {
             packet = queuedPackets_.front();
             queuedPackets_.pop_front();
             ++emittedUsefulPackets_;
             restampPcr(packet, outputSlotCounter_);
-            if (outputPcrSmoothing_ && haveReferencePcrPid_ &&
+            if ((outputPcrSmoothing_ || observerPcrSmoothing_) && haveReferencePcrPid_ &&
                 packetPid(packet) == referencePcrPid_) {
                 if ((packet[3] & 0x10U) != 0) {
                     lastReferencePayloadCc_ = packet[3] & 0x0fU;
@@ -162,8 +200,25 @@ bool CbrTsPacer::emitDatagram(
                 std::uint64_t pcrTicks = 0;
                 bool discontinuity = false;
                 if (readPcr(packet, pcrTicks, discontinuity)) {
-                    lastOutputReferencePcrSlot_ = outputSlotCounter_;
-                    haveOutputReferencePcr_ = true;
+                    if (observerPcrSmoothing_) {
+                        if (!observerPcrLookahead_.empty()) observerPcrLookahead_.pop_front();
+                        if (observerTimelineActive_ && !observerPcrClock_.guardTripped()) {
+                            const auto result = observerPcrClock_.observe(pcrTicks,
+                                outputSlotCounter_, targetBitrate_, discontinuity);
+                            if (result.guard) {
+                                // Explicitly signal the return to original PCR
+                                // rather than silently jumping the receiver STC.
+                                packet[5] |= 0x80U;
+                                observerPcrLookahead_.clear();
+                            } else if (result.ticks != pcrTicks) {
+                                writePcr(packet, result.ticks);
+                            }
+                        }
+                        noteObserverPcr();
+                    } else {
+                        lastOutputReferencePcrSlot_ = outputSlotCounter_;
+                        haveOutputReferencePcr_ = true;
+                    }
                 }
             }
             ++lastDatagramUsefulPackets_;
@@ -335,6 +390,15 @@ void CbrTsPacer::observeArrival(
     arrivalWindowPackets_ = 0;
 }
 
+void CbrTsPacer::noteObserverPcr() noexcept {
+    if (haveOutputReferencePcr_) {
+        observerPcrMaxGapSlots_ = (std::max)(observerPcrMaxGapSlots_,
+            outputSlotCounter_ - lastOutputReferencePcrSlot_);
+    }
+    lastOutputReferencePcrSlot_ = outputSlotCounter_;
+    haveOutputReferencePcr_ = true;
+}
+
 void CbrTsPacer::observeSourcePcr(const Packet& packet) noexcept {
     std::uint64_t pcrTicks = 0;
     bool discontinuity = false;
@@ -348,6 +412,8 @@ void CbrTsPacer::observeSourcePcr(const Packet& packet) noexcept {
         return;
     }
 
+    if (observerPcrSmoothing_ && !observerPcrClock_.guardTripped())
+        observerPcrLookahead_.push_back({pcrTicks, discontinuity});
     if (sourceTimelinePacing_ || adaptiveObserverTimeline_)
         sourceSchedule_.observe(totalUsefulPackets_ - 1ULL, pcrTicks, discontinuity);
 

@@ -1175,6 +1175,8 @@ void NativeUdpRelay::run() {
     dvbstreamer5::media::SteadyWarningGate observedCbrWarningGate;
     std::thread observedCbrWorker;
     bool observedTimelineReported = false;
+    bool observedPcrGuardReported = false;
+    std::chrono::steady_clock::time_point observedPcrReportAt{};
 
     if (config_.paceObservedTransport && config_.targetBitrate > 0 &&
         !shareObservedCbrWithUdpOutput) {
@@ -1193,7 +1195,11 @@ void NativeUdpRelay::run() {
                     // V651: the already-buffered transcoder also needs
                     // PCR-bracket scheduling, not the VBR average-rate loop.
                     // WISI/fixed-PCR exclusions remain in CbrTsPacer.
-                    false, false, true);
+                    false, false, true,
+                    config_.transcodedTransport &&
+                        dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                            config_.streamId,
+                            std::getenv("DVBSTREAMER5_OBSERVER_PCR_SMOOTH_STREAM_IDS")));
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing per-tile CBR buffer control
@@ -1317,6 +1323,7 @@ void NativeUdpRelay::run() {
                       << " effective_startup_ms=" << observerStartupMs
                       << " source_pcr="
                       << (observedCbrPacer->sourcePllMode() ? 1 : 0)
+                      << " pcr_smoothing=" << (observedCbrPacer->observerPcrSmoothingRequested() ? 1 : 0)
                       << std::endl;
         } catch (const std::exception& exception) {
             {
@@ -1356,6 +1363,9 @@ void NativeUdpRelay::run() {
             bool reportTimeline = false;
             std::size_t timelineBytes = 0;
             std::uint64_t timelineMs = 0;
+            bool reportPcr = false, pcrGuard = false, pcrActive = false;
+            std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
+                pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0;
             {
 
                 std::unique_lock<std::mutex> lock(observedCbrMutex);
@@ -1425,6 +1435,23 @@ void NativeUdpRelay::run() {
                     timelineBytes = observedCbrPacer->queuedBytes();
                     timelineMs = observedCbrPacer->bufferedMediaMilliseconds();
                 }
+                // Snapshot under lock, emit one line from the producer only.
+                const auto reportNow = std::chrono::steady_clock::now();
+                if (observedCbrPacer->observerPcrSmoothingRequested() &&
+                    (reportNow - observedPcrReportAt >= std::chrono::seconds(30) ||
+                     (observedCbrPacer->observerPcrGuardTripped() && !observedPcrGuardReported))) {
+                    observedPcrReportAt = reportNow;
+                    reportPcr = true;
+                    pcrGuard = observedCbrPacer->observerPcrGuardTripped();
+                    observedPcrGuardReported = pcrGuard;
+                    pcrActive = observedCbrPacer->observerPcrSmoothingActive();
+                    pcrInserted = observedCbrPacer->clockOnlyPcrPackets();
+                    pcrRestamped = observedCbrPacer->observerPcrRestamped();
+                    pcrPhaseUs = observedCbrPacer->observerPcrMaxPhaseUs();
+                    pcrGapUs = observedCbrPacer->observerPcrMaxGapUs();
+                    pcrDeferred = observedCbrPacer->observerPcrDeferredSlots();
+                    pcrQueueBytes = observedCbrPacer->queuedBytes();
+                }
             }
             if (wakeForStart) observedCbrCondition.notify_one();
             // Report from the input producer, never the deadline worker or a held queue mutex.
@@ -1434,6 +1461,22 @@ void NativeUdpRelay::run() {
                         << " queued_bytes=" << timelineBytes
                         << " buffered_ms=" << timelineMs
                         << " action=source_pcr_bracket\n";
+                std::cerr << message.str();
+            }
+            if (reportPcr) {
+                std::ostringstream message;
+                message << "NATIVE OBSERVED CBR PCR SMOOTH"
+                        << " stream_id=" << config_.streamId
+                        << " active=" << (pcrActive ? 1 : 0)
+                        << " guard=" << (pcrGuard ? 1 : 0)
+                        << " inserted=" << pcrInserted
+                        << " restamped=" << pcrRestamped
+                        << " max_phase_us=" << pcrPhaseUs
+                        << " max_gap_slots_us=" << pcrGapUs
+                        << " deferred_slots=" << pcrDeferred
+                        << " queued_bytes=" << pcrQueueBytes
+                        << " action=" << (pcrGuard ? "original_pcr_until_restart" : "bounded_output_clock")
+                        << '\n';
                 std::cerr << message.str();
             }
             return true;

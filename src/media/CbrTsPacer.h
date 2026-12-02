@@ -4,6 +4,7 @@
 #include "media/SourcePcrPacketSchedule.h"
 #include "media/CbrOutputPcrSmoothingPolicy.h"
 #include "media/ObserverClockRecovery.h"
+#include "media/ObserverPcrClock.h"
 
 #include <array>
 #include <chrono>
@@ -28,7 +29,8 @@ class CbrTsPacer {
 public:
     explicit CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing = false,
                         bool smoothOutputPcr = false,
-                        bool adaptiveObserverTimeline = false);
+                        bool adaptiveObserverTimeline = false,
+                        bool observerPcrSmoothing = false);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -72,6 +74,16 @@ public:
     bool sourceTimelinePacing() const noexcept { return sourceTimelinePacing_; }
     bool outputPcrSmoothing() const noexcept { return outputPcrSmoothing_; }
     bool observerTimelineActive() const noexcept { return observerTimelineActive_; }
+    bool observerPcrSmoothingRequested() const noexcept { return observerPcrSmoothing_; }
+    bool observerPcrSmoothingActive() const noexcept { return observerPcrClock_.active(); }
+    bool observerPcrGuardTripped() const noexcept { return observerPcrClock_.guardTripped(); }
+    std::uint64_t observerPcrRestamped() const noexcept { return observerPcrClock_.restamped(); }
+    std::uint64_t observerPcrMaxPhaseUs() const noexcept { return observerPcrClock_.maxPhaseTicks() / 27ULL; }
+    std::uint64_t observerPcrMaxGapUs() const noexcept {
+        return static_cast<std::uint64_t>(static_cast<unsigned __int128>(
+            observerPcrMaxGapSlots_) * 1504ULL * 1000000ULL / targetBitrate_);
+    }
+    std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
     std::uint64_t clockOnlyPcrPackets() const noexcept {
         return clockOnlyPcrPackets_;
     }
@@ -208,6 +220,13 @@ private:
     const bool outputPcrSmoothing_;
     // V650: observer-only adaptive PCR lookahead, initially legacy rate pacing.
     const bool adaptiveObserverTimeline_;
+    const bool observerPcrSmoothing_;
+    ObserverPcrClock observerPcrClock_;
+    struct ObserverPcrAnchor { std::uint64_t ticks; bool discontinuity; };
+    std::deque<ObserverPcrAnchor> observerPcrLookahead_;
+    std::uint64_t observerPcrMaxGapSlots_ = 0;
+    std::uint64_t observerPcrDeferredSlots_ = 0;
+    void noteObserverPcr() noexcept;
     bool observerTimelineActive_ = false;
     SourcePcrPacketSchedule sourceSchedule_;
     std::uint64_t emittedUsefulPackets_ = 0;

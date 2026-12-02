@@ -269,7 +269,115 @@ static void observerAdaptiveTimeline(std::uint64_t rate = 6500000ULL,
               << " bytes, PCR phase span " << static_cast<double>(maxPhase-minPhase) << " ms\n";
 }
 
+// V652: 600-ms original PCR spacing with a three-second live reservoir.
+// Only PCR bytes may change; the FIFO of source TS payload and CC is exact.
+static void observerPeriodicPcr(std::uint64_t rate, std::uint64_t usefulRate) {
+    CbrTsPacer pacer(rate + 799ULL, false, false, true, true);
+    const auto epoch = Clock::time_point(std::chrono::seconds(1));
+    std::deque<Packet> expected;
+    std::uint64_t inputNs = 0, nextPcrNs = 0, index = 0, slots = 0;
+    std::uint64_t previousPcr = 0, previousSlot = 0, pcrCount = 0, inserted = 0;
+    std::uint8_t lastCc = 0;
+    bool haveCc = false;
+    std::size_t maxQueue = 0;
+    for (std::uint64_t d = 0;; ++d) {
+        const auto elapsed = d * 1316ULL * 8ULL * 1000000000ULL / rate;
+        if (elapsed > 18000000000ULL) break;
+        const auto wall = 3000000000ULL + elapsed;
+        while (inputNs <= wall) {
+            const bool withPcr = inputNs >= nextPcrNs;
+            const auto ticks = (kWrap - kHz + inputNs * kHz / 1000000000ULL) % kWrap;
+            auto p = packet(index++, ticks, withPcr);
+            require(pacer.enqueueAt(p, epoch + std::chrono::nanoseconds(inputNs)), "V652 enqueue");
+            expected.push_back(p);
+            if (withPcr) nextPcrNs = inputNs + 600000000ULL;
+            inputNs += 188ULL * 8ULL * 1000000000ULL / usefulRate;
+        }
+        maxQueue = (std::max)(maxQueue, pacer.queuedBytes());
+        if (d == 0) pacer.reanchorDeadline(epoch + std::chrono::nanoseconds(wall));
+        CbrDatagram out;
+        require(pacer.nextDatagram(pacer.nextDeadline(), out), "V652 physical slot");
+        require(pacer.observerTimelineActive(), "V652 timeline");
+        for (auto p : out) {
+            const auto slot = slots++;
+            if (CbrTsPacer::sourcePacketIsNull(p)) continue;
+            const bool hasPcr = (p[3] & 0x20U) && p[4] >= 7 && (p[5] & 0x10U);
+            if (hasPcr) {
+                const auto ticks = readPcr(p);
+                require((p[5] & 0x80U) == 0, "unexpected PCR discontinuity");
+                if (pcrCount != 0) {
+                    const auto gap = (ticks + kWrap - previousPcr) % kWrap;
+                    require(gap > 0 && gap <= kHz * 21ULL / 1000ULL, "V652 PCR tick gap");
+                    require((slot - previousSlot) * 1504ULL * 1000ULL <= rate * 21ULL,
+                        "V652 PCR slot gap");
+                }
+                ++pcrCount;
+                previousPcr = ticks;
+                previousSlot = slot;
+            }
+            if ((p[3] & 0x30U) == 0x20U) {
+                require(haveCc && hasPcr && (p[3] & 15U) == lastCc,
+                    "PCR-only continuity");
+                require(p[1] == 1 && p[2] == 0 && p[4] == 183, "PCR-only PID/layout");
+                ++inserted;
+                continue;
+            }
+            require(!expected.empty(), "V652 unexpected payload");
+            auto src = expected.front(); expected.pop_front();
+            lastCc = p[3] & 15U; haveCc = true;
+            if (hasPcr) std::copy_n(src.begin() + 6, 6, p.begin() + 6);
+            require(p == src, "V652 changed payload/PTS/DTS/CC/order");
+        }
+    }
+    require(pacer.observerPcrSmoothingActive() && !pacer.observerPcrGuardTripped(),
+        "V652 guard tripped in feasible fixture");
+    require(inserted > 750 && inserted == pacer.clockOnlyPcrPackets(), "V652 insufficient inserted PCR");
+    require(pacer.observerPcrMaxGapUs() <= 21000ULL, "V652 max PCR gap");
+    require(pacer.observerPcrMaxPhaseUs() < 1000ULL, "V652 phase");
+    require(maxQueue < 3U*1024U*1024U, "V652 queue growth");
+    require(pacer.sourceOverTargetWindows() == 0, "V652 over target");
+    std::cout << "V652 periodic observer PCR at " << rate
+              << " bps: " << inserted << " inserted, max gap "
+              << pacer.observerPcrMaxGapUs() << " us\n";
+}
+
+// A physically infeasible 1600-packet AU with only 40 ms of source clock
+// advancement must not silently advance the receiver clock by 600 ms.
+static void observerPcrGuard() {
+    CbrTsPacer pacer(4000799ULL, false, false, true, true);
+    const auto epoch = Clock::time_point(std::chrono::seconds(1));
+    const std::uint64_t base = kHz;
+    for (std::uint64_t i = 0; i < 3000; ++i) {
+        const bool has = i == 0 || (i >= 1600 && (i - 1600) % 60 == 0);
+        const auto ticks = i < 1600 ? base : base + kHz / 25 +
+            ((i - 1600) / 60) * (kHz / 25);
+        require(pacer.enqueueAt(packet(i, ticks, has), epoch), "guard fixture enqueue");
+    }
+    pacer.reanchorDeadline(epoch + std::chrono::seconds(3));
+    std::size_t useful = 0;
+    bool discontinuity = false;
+    for (unsigned d = 0; d < 700; ++d) {
+        CbrDatagram out;
+        require(pacer.nextDatagram(pacer.nextDeadline(), out), "guard physical slot");
+        for (const auto& p : out) {
+            if (CbrTsPacer::sourcePacketIsNull(p) || (p[3] & 0x30U) == 0x20U) continue;
+            if ((p[3] & 0x20U) && p[4] >= 7 && (p[5] & 0x90U) == 0x90U) {
+                require(useful == 1600, "guard signalled on wrong packet");
+                require(readPcr(p) == base + kHz/25, "guard must preserve source PCR");
+                discontinuity = true;
+            }
+            ++useful;
+        }
+        if (pacer.observerPcrGuardTripped()) break;
+    }
+    require(pacer.observerPcrGuardTripped() && discontinuity, "guard not activated");
+    require(!pacer.observerPcrSmoothingActive(), "guard must disable clock");
+}
+
 int main() {
+    observerPeriodicPcr(5300000ULL, 4400000ULL);
+    observerPeriodicPcr(4000000ULL, 3300000ULL);
+    observerPcrGuard();
     observerAdaptiveTimeline();
     // Three-second transcoder startup reservoir, HD and video-copy SD.
     observerAdaptiveTimeline(5300000ULL, 3800000ULL, 4950000ULL, 3000000000ULL);
