@@ -13,7 +13,12 @@ static void require(bool ok, const char* why) {
 }
 
 int main() {
-    require(!vaapiStrictHrdForStream("stream-A", nullptr), "default off");
+    require(vaapiStrictHrdEnabled("stream-A", nullptr, nullptr), "V656 default on");
+    require(vaapiStrictHrdEnabled("stream-B", "0", nullptr), "explicit zero keeps default");
+    require(!vaapiStrictHrdEnabled("stream-B", "1", nullptr), "driver opt-out");
+    require(vaapiStrictHrdEnabled("stream-A", "1", "stream-A"), "legacy override");
+    require(!vaapiStrictHrdEnabled("stream-B", "1", "stream-A"), "override exact");
+    require(!vaapiStrictHrdForStream("stream-A", nullptr), "legacy selector absent");
     require(!vaapiStrictHrdForStream("stream-A", ""), "empty selector off");
     require(!vaapiStrictHrdForStream("stream-A", "stream-B"), "other tile unchanged");
     require(vaapiStrictHrdForStream("stream-A", "stream-A"), "test tile enabled");

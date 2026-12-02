@@ -101,9 +101,8 @@ struct VideoEncoderOptions {
     std::uint32_t refFrames = 0;
     bool openGop = false;
     std::uint32_t aqStrength = 8;
-    // V514: experimental, per-stream opt-in for the direct VAAPI H.264 encoder.
-    // Other encoders ignore this field; default remains bit-for-bit unchanged.
-    bool vaapiStrictHrd = false;
+    // V656: default for direct VAAPI H.264 CBR; other encoders ignore it.
+    bool vaapiStrictHrd = true;
     // V516: common WISI profile for the selected channel; backends apply
     // supported rate-control subset and log their effective settings.
     bool wisiChameleonProfile = false;

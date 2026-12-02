@@ -20,12 +20,16 @@ public:
 
     static bool available() noexcept;
     bool initialize(std::uint32_t sampleRate, std::uint32_t channels,
-                    std::uint32_t bitrate, std::string& error);
+                    std::uint32_t bitrate, std::string& error,
+                    bool lowDelay = false);
     // The input consists of signed, interleaved 16-bit PCM.
     bool encodeInterleaved(const std::int16_t* pcm, std::size_t samplesPerChannel,
                            std::vector<std::uint8_t>& output, std::string& error);
     bool finish(std::vector<std::uint8_t>& output, std::string& error);
     std::size_t frameSizeBytes() const noexcept;
+    std::uint64_t pendingPcmSamples() const noexcept;
+    std::uint64_t maxPendingPcmSamples() const noexcept;
+    std::uint64_t completeFrames() const noexcept;
 
 private:
     struct Impl;

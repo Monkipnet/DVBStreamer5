@@ -7,12 +7,21 @@
 
 namespace dvbstreamer5::media::codec {
 
-// V514: opt-in only for a single explicitly selected test tile.
-// Never change the VAAPI rate control of unrelated running channels.
+// Legacy exact selector remains an override for an explicitly disabled default.
 inline bool vaapiStrictHrdForStream(
     const std::string& streamId, const char* selectedStreamId) noexcept {
     return selectedStreamId && *selectedStreamId &&
         !streamId.empty() && streamId == selectedStreamId;
+}
+
+// V656: direct VAAPI CBR requests strict HRD by default. An exact
+// global opt-out supports drivers that reject the HRD parameters;
+// the old per-stream selector can still explicitly enable one tile.
+inline bool vaapiStrictHrdEnabled(const std::string& streamId,
+                                  const char* disableDefault,
+                                  const char* selectedStreamId) noexcept {
+    return !(disableDefault && disableDefault[0]=='1' && disableDefault[1]=='\0') ||
+        vaapiStrictHrdForStream(streamId, selectedStreamId);
 }
 
 // A 400-ms encoder CPB is smaller than the native TS mux's 500-ms

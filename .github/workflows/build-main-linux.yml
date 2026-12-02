@@ -66,6 +66,12 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
+      - name: V656 direct VAAPI default HRD and LAME low-delay regression
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/media_core/test_vaapi_hrd_policy.cpp -o /tmp/vaapi-hrd-v656
+          /tmp/vaapi-hrd-v656
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DDVBSTREAMER5_HAVE_MP3LAME -Isrc tests/test_mp3_low_delay_v656.cpp src/media/Mp3Encoder.cpp -lmp3lame -o /tmp/mp3-low-delay-v656
+          /tmp/mp3-low-delay-v656
       - name: V651 MP3 PCM clock regression
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_mp3_pcm_timeline.cpp -o /tmp/mp3-pcm-v651

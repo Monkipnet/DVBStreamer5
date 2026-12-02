@@ -32,6 +32,7 @@ struct Mp3Encoder::Impl {
     bool initialized = false;
     bool finished = false;
     std::size_t frameBytes = 0;
+    std::uint64_t submitted = 0, completeFrames = 0, maxPending = 0;
     std::vector<std::uint8_t> pending;
 };
 
@@ -47,7 +48,7 @@ bool Mp3Encoder::available() noexcept {
 }
 
 bool Mp3Encoder::initialize(std::uint32_t sampleRate, std::uint32_t channels,
-                            std::uint32_t bitrate, std::string& error) {
+                            std::uint32_t bitrate, std::string& error, bool lowDelay) {
     error.clear();
     if (!impl_ || impl_->initialized) {
         error = "MP3 encoder already initialized";
@@ -69,6 +70,7 @@ bool Mp3Encoder::initialize(std::uint32_t sampleRate, std::uint32_t channels,
         lame_set_brate(impl_->context, static_cast<int>(bitrate / 1000)) < 0 ||
         lame_set_bWriteVbrTag(impl_->context, 0) < 0 ||
         lame_set_quality(impl_->context, 5) < 0 ||
+        (lowDelay && lame_set_disable_reservoir(impl_->context, 1) < 0) ||
         lame_init_params(impl_->context) < 0) {
         error = "LAME rejected the requested MP3 profile";
         return false;
@@ -77,6 +79,7 @@ bool Mp3Encoder::initialize(std::uint32_t sampleRate, std::uint32_t channels,
     impl_->initialized = true;
     return true;
 #else
+    (void)lowDelay;
     error = "MP3 encoder not built: install libmp3lame-dev and rerun CMake";
     return false;
 #endif
@@ -125,6 +128,9 @@ bool Mp3Encoder::encodeInterleaved(const std::int16_t* pcm,
                       impl_->pending.begin() + static_cast<std::ptrdiff_t>(complete));
         impl_->pending.erase(impl_->pending.begin(),
                              impl_->pending.begin() + static_cast<std::ptrdiff_t>(complete));
+        impl_->submitted += n;
+        impl_->completeFrames += complete / impl_->frameBytes;
+        impl_->maxPending = std::max(impl_->maxPending, pendingPcmSamples());
         offset += n;
     }
     return true;
@@ -157,6 +163,7 @@ bool Mp3Encoder::finish(std::vector<std::uint8_t>& output, std::string& error) {
         return false;
     }
     output.insert(output.end(), impl_->pending.begin(), impl_->pending.end());
+    impl_->completeFrames += impl_->pending.size() / impl_->frameBytes;
     impl_->pending.clear();
     impl_->finished = true;
     return true;
@@ -171,4 +178,16 @@ bool Mp3Encoder::finish(std::vector<std::uint8_t>& output, std::string& error) {
 
 std::size_t dvbstreamer5::media::Mp3Encoder::frameSizeBytes() const noexcept {
     return impl_ ? impl_->frameBytes : 0;
+}
+
+std::uint64_t dvbstreamer5::media::Mp3Encoder::pendingPcmSamples() const noexcept {
+    if (!impl_) return 0;
+    const auto emitted=impl_->completeFrames*1152ULL;
+    return emitted < impl_->submitted ? impl_->submitted-emitted : 0;
+}
+std::uint64_t dvbstreamer5::media::Mp3Encoder::maxPendingPcmSamples() const noexcept {
+    return impl_ ? impl_->maxPending : 0;
+}
+std::uint64_t dvbstreamer5::media::Mp3Encoder::completeFrames() const noexcept {
+    return impl_ ? impl_->completeFrames : 0;
 }

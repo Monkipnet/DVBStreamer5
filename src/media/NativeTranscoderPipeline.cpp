@@ -2112,11 +2112,11 @@ bool NativeTranscoderPipeline::ensureVideoEncoder(std::string& error) {
         options.openGop = config_.openGop;
         options.aqStrength = config_.aqStrength;
         options.wisiChameleonProfile = config_.wisiChameleonProfile;
-        // V514: only an exact stream ID matches. No process-wide rate-control
-        // changes for other VAAPI, GPU, Copy or CPU output tiles.
+        // V656: direct VAAPI CBR default, with explicit driver opt-out.
         options.vaapiStrictHrd = config_.wisiChameleonProfile ||
             ((backend == "vaapi") &&
-             codec::vaapiStrictHrdForStream(config_.streamId,
+             codec::vaapiStrictHrdEnabled(config_.streamId,
+                std::getenv("DVBSTREAMER5_VAAPI_DISABLE_STRICT_HRD"),
                 std::getenv("DVBSTREAMER5_VAAPI_HRD_STREAM_ID")));
         candidate->setOptions(options);
         if (!candidate->configure(
@@ -2196,8 +2196,14 @@ bool NativeTranscoderPipeline::ensureAudioEncoder(const codec::PcmAudioFrame&, s
         if (!mp2Encoder_->initialize(cfg, error)) return false;
     } else if (config_.audioCodec == "mp3") {
         mp3Encoder_ = std::make_unique<Mp3Encoder>();
+        const bool lowDelay = codec::vaapiStrictHrdForStream(config_.streamId,
+            std::getenv("DVBSTREAMER5_MP3_LOW_DELAY_STREAM_ID"));
         if (!mp3Encoder_->initialize(48000, 2,
-              static_cast<std::uint32_t>(config_.audioBitrate), error)) return false;
+              static_cast<std::uint32_t>(config_.audioBitrate), error, lowDelay)) return false;
+        std::cerr << "NATIVE AUDIO MP3 CONFIG stream_id=" << config_.streamId
+                  << " low_delay=" << (lowDelay ? 1 : 0)
+                  << " bitrate=" << config_.audioBitrate
+                  << " sample_rate=48000 frame_samples=1152" << std::endl;
     } else {
         error = "native audio encoder is not configured";
         return false;
@@ -2954,8 +2960,21 @@ bool NativeTranscoderPipeline::handleAudio(mpegts::DemuxSample&& sample, std::st
                 std::cerr << line;
             }
             std::vector<std::uint8_t> bytes;
+            const auto oldFrames = mp3Encoder_->completeFrames();
             if (!mp3Encoder_->encodeInterleaved(normalized.samples.data(), frames, bytes, error)) return false;
             if (!emitMp3Frames(bytes, error)) return false;
+            const auto newFrames = mp3Encoder_->completeFrames();
+            if ((oldFrames == 0 && newFrames > 0) ||
+                newFrames / 1250ULL != oldFrames / 1250ULL) {
+                std::cerr << "NATIVE AUDIO MP3 BUFFER stream_id=" << config_.streamId
+                          << " frames=" << newFrames
+                          << " pending_pcm_samples=" << mp3Encoder_->pendingPcmSamples()
+                          << " max_pending_pcm_samples=" << mp3Encoder_->maxPendingPcmSamples()
+                          << " pending_ms=" << mp3Encoder_->pendingPcmSamples()/48ULL
+                          << " max_pending_ms=" << mp3Encoder_->maxPendingPcmSamples()/48ULL
+                          << " pcm_resync=" << mp3Timeline_.corrections()
+                          << std::endl;
+            }
         } else {
             const std::size_t frames = normalized.samples.size() / 2U;
             std::vector<std::uint8_t> bytes;

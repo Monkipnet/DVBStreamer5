@@ -445,7 +445,7 @@ public:
         fps_ = fps > 0.0 ? fps : 25.0;
         bitrate_ = static_cast<std::uint32_t>(
             std::min<std::uint64_t>(bitrate, 0xffffffffULL));
-        // V514: per-test-tile rate-control HRD; default is unchanged.
+        // V656: strict HRD by default for direct VAAPI CBR.
         strictHrd_ = cbr_ && bitrate_ != 0 && options_.vaapiStrictHrd;
         gop_ = std::max(1, static_cast<int>(
             options_.gopFrames > 0 ? options_.gopFrames :
@@ -614,7 +614,7 @@ public:
 
         if (strictHrd_ && frameIndex_ == 0) {
             // VA_RC_CBR alone leaves driver CPB/window unconstrained.
-            // Only the explicitly selected diagnostic tile requests this.
+            // Requested by default in V656; explicit opt-out is available.
             // 400-ms CPB < mux 500-ms DTS-PCR preroll. The driver may still
             // overshoot; we measure, never truncate or drop media packets.
             const auto createMisc = [&](VAEncMiscParameterType type,
@@ -644,7 +644,7 @@ public:
                 !createMisc(VAEncMiscParameterTypeFrameRate, frameRate) ||
                 !createMisc(VAEncMiscParameterTypeHRD, hrd)) {
                 std::cerr << "NATIVE VAAPI STRICT HRD init failed"
-                          << " requested=1 action=stop-test-tile"
+                          << " requested=1 action=encoder-error"
                           << " detail=" << error << std::endl;
                 destroyBuffers(params);
                 vaDestroyBuffer(display_, coded);
