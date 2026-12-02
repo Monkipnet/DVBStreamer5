@@ -4,14 +4,22 @@
 #include <string>
 
 namespace dvbstreamer5::media::transcode {
-// Per-stream A/B: copied video with native audio transcoding only.
-inline bool copyAudioMuxSelected(const std::string& streamId,
-                                 const std::string& videoCodec,
-                                 const std::string& audioCodec,
-                                 const char* selected) noexcept {
-    return selected && *selected && !streamId.empty() && streamId == selected &&
-        videoCodec == "copy" &&
-        (audioCodec == "mp3" || audioCodec == "mp2" || audioCodec == "aac");
+// V658: default for copied video with native audio transcoding.
+// A per-stream exclusion takes precedence over the legacy opt-in.
+// The global opt-out restores V656 unless a legacy selector matches.
+inline bool copyAudioMuxEnabled(const std::string& streamId,
+                                const std::string& videoCodec,
+                                const std::string& audioCodec,
+                                const char* disableDefault,
+                                const char* excluded,
+                                const char* selected) noexcept {
+    if (videoCodec != "copy" ||
+        (audioCodec != "mp3" && audioCodec != "mp2" && audioCodec != "aac"))
+        return false;
+    if (excluded && *excluded && streamId == excluded) return false;
+    const bool disabled = disableDefault && disableDefault[0] == '1' &&
+        disableDefault[1] == '\0';
+    return !disabled || (selected && *selected && streamId == selected);
 }
 struct CopyAudioMuxDecision {
     bool ready = false;

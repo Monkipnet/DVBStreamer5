@@ -66,7 +66,7 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
-      - name: V657 copy video audio mux bounded idle escape
+      - name: V658 default copy video audio mux and bounded idle escape
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_audio_mux_v657.cpp -o /tmp/copy-audio-mux-v657
           /tmp/copy-audio-mux-v657

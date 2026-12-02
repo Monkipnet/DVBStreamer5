@@ -219,8 +219,10 @@ bool NativeTranscoderPipeline::initialize(const NativeTranscoderConfig& config, 
     error.clear();
     reset();
     config_ = config;
-    copyAudioMuxPolicy_ = copyAudioMuxSelected(config_.streamId,
+    copyAudioMuxPolicy_ = copyAudioMuxEnabled(config_.streamId,
         config_.videoCodec, config_.audioCodec,
+        std::getenv("DVBSTREAMER5_DISABLE_COPY_AUDIO_MUX"),
+        std::getenv("DVBSTREAMER5_COPY_AUDIO_MUX_EXCLUDE_STREAM_ID"),
         std::getenv("DVBSTREAMER5_COPY_AUDIO_MUX_STREAM_ID"));
     if (copyAudioMuxPolicy_)
         std::cerr << "NATIVE AV MUX COPY AUDIO POLICY stream_id=" << config_.streamId
