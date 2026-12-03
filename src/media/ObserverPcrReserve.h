@@ -11,13 +11,20 @@ public:
     static constexpr std::uint64_t kMinLeadUs = 100000;
     static constexpr std::uint64_t kExtraRate = 75200;
 
+    enum class Block { None, Rate, Queue, Credit, Deadline };
+    Block block(std::uint64_t rate, std::uint64_t target,
+                std::uint64_t bytes) const noexcept {
+        if (!rate || target <= kExtraRate ||
+            (rate > target && rate - target > kExtraRate)) return Block::Rate;
+        if (!bytes || bytes >= kQueueLimit) return Block::Queue;
+        if (debt_ >= kMaxDebt) return Block::Credit;
+        return Block::None;
+    }
     bool eligible(std::uint64_t rate, std::uint64_t target,
                   std::uint64_t bytes, bool bracketFits,
                   bool audioSafe, bool videoSafe) const noexcept {
-        return rate > 0 && target > kExtraRate &&
-            (rate <= target || rate - target <= kExtraRate) &&
-            bytes > 0 && bytes < kQueueLimit &&
-            debt_ < kMaxDebt && bracketFits && audioSafe && videoSafe;
+        return block(rate, target, bytes) == Block::None &&
+            bracketFits && audioSafe && videoSafe;
     }
     void borrow() noexcept {
         if (debt_ < kMaxDebt) { ++debt_; ++borrowed_; }

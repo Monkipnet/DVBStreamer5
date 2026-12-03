@@ -1376,6 +1376,8 @@ void NativeUdpRelay::run() {
             bool adaptiveReserve = false;
             std::uint64_t reserveBorrowed = 0, reserveDebt = 0,
                 deferredRate = 0, deferredQueue = 0;
+            std::uint64_t reserveRateBlocked=0, reserveQueueBlocked=0,
+                reserveCreditBlocked=0, reserveDtsBlocked=0;
             std::uint64_t deferredBudget = 0, deferredAnchor = 0,
                 deferredUnsafe = 0, deferredClock = 0;
             std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
@@ -1472,6 +1474,10 @@ void NativeUdpRelay::run() {
                     adaptiveReserve = observedCbrPacer->observerAdaptiveReserve();
                     reserveBorrowed = observedCbrPacer->observerReserveBorrowed();
                     reserveDebt = observedCbrPacer->observerReserveDebt();
+                    reserveRateBlocked = observedCbrPacer->observerReserveRateBlocked();
+                    reserveQueueBlocked = observedCbrPacer->observerReserveQueueBlocked();
+                    reserveCreditBlocked = observedCbrPacer->observerReserveCreditBlocked();
+                    reserveDtsBlocked = observedCbrPacer->observerReserveDtsBlocked();
                     deferredRate = observedCbrPacer->observerDeferredRate();
                     deferredQueue = observedCbrPacer->observerDeferredQueue();
                     deferredAnchor = observedCbrPacer->observerDeferredAnchor();
@@ -1518,6 +1524,10 @@ void NativeUdpRelay::run() {
                         << " adaptive_reserve=" << (adaptiveReserve ? 1 : 0)
                         << " reserve_borrowed=" << reserveBorrowed
                         << " reserve_debt=" << reserveDebt
+                        << " reserve_rate_blocked=" << reserveRateBlocked
+                        << " reserve_queue_blocked=" << reserveQueueBlocked
+                        << " reserve_credit_blocked=" << reserveCreditBlocked
+                        << " reserve_dts_blocked=" << reserveDtsBlocked
                         << " deferred_anchor=" << deferredAnchor
                         << " deferred_unsafe=" << deferredUnsafe
                         << " deferred_clock=" << deferredClock

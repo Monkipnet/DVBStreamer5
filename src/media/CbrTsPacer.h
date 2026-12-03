@@ -95,6 +95,10 @@ public:
     bool observerAdaptiveReserve() const noexcept { return observerAdaptiveReserve_; }
     std::uint64_t observerReserveBorrowed() const noexcept { return observerReserve_.borrowed(); }
     std::uint64_t observerReserveDebt() const noexcept { return observerReserve_.debt(); }
+    std::uint64_t observerReserveRateBlocked() const noexcept { return reserveRateBlocked_; }
+    std::uint64_t observerReserveQueueBlocked() const noexcept { return reserveQueueBlocked_; }
+    std::uint64_t observerReserveCreditBlocked() const noexcept { return reserveCreditBlocked_; }
+    std::uint64_t observerReserveDtsBlocked() const noexcept { return reserveDtsBlocked_; }
     std::uint64_t observerDeferredRate() const noexcept { return observerDeferredRate_; }
     std::uint64_t observerDeferredQueue() const noexcept { return observerDeferredQueue_; }
     std::uint64_t observerDeferredAnchor() const noexcept { return observerDeferredAnchor_; }
@@ -254,6 +258,9 @@ private:
     const bool observerNativeDtsGuard_;
     const bool observerAdaptiveReserve_;
     ObserverPcrReserve observerReserve_;
+    std::uint64_t reserveRateBlocked_=0, reserveQueueBlocked_=0,
+        reserveCreditBlocked_=0, reserveDtsBlocked_=0;
+    bool reserveVideoFits(std::uint64_t now) const noexcept;
     std::uint64_t observerDtsRejectedPhases_ = 0, observerFallbackAudioPackets_ = 0;
     std::uint64_t observerGuardHeadTsBytes_ = 0, observerDeadlineViolations_ = 0;
     bool observerDeadlineUnsafe_ = false, observerFallbackAnchorValid_ = false;

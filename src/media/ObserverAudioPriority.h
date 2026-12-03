@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <deque>
+#include "media/ObserverDtsReserveWindow.h"
 
 namespace dvbstreamer5::media::mpegts {
 // Native single-audio SPTS only. Original queue positions remain stable;
@@ -67,6 +68,27 @@ public:
         // a license to move data arbitrarily far in the original stream.
         if (lead>2700000LL || lead< -27000000LL) return kNone;
         return e.index;
+    }
+    // Require a complete earliest queued audio timestamp group and
+    // check its last original position, including interleaved video.
+    // Unknown, incomplete or malformed lookahead fails closed.
+    bool reserveFits(std::uint64_t head, std::uint64_t now,
+                     std::uint64_t bitrate) const noexcept {
+        if (disabled_ || entries_.empty() || head <= barrier_) return false;
+        const auto& first = entries_.front();
+        if (!first.safe || first.index < head) return false;
+        auto last = first.index;
+        unsigned inspected = 0;
+        for (const auto& e : entries_) {
+            if (++inspected > 512 || !e.safe || e.index < head) return false;
+            if (e.ticks != first.ticks) {
+                if (ObserverDtsReserveWindow::delta(e.ticks, first.ticks) <= 0) return false;
+                return ObserverDtsReserveWindow::fits(now, first.ticks,
+                    last - head + 1, bitrate);
+            }
+            last = e.index;
+        }
+        return false;
     }
     void emittedEarly(std::uint64_t index) noexcept {
         if (!entries_.empty() && entries_.front().index==index) entries_.pop_front();

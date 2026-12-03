@@ -205,23 +205,29 @@ bool CbrTsPacer::emitDatagram(
                     sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate;
                 const bool queueReserve = queuedBytes() < 7U * 1024U * 1024U;
                 const bool reserveSlot = rateReserve && queueReserve;
-                // V659: allow a small, repaid loan only in the guarded native
-                // observer, after both tracks demonstrated a decode margin.
-                // The native bracket is checked at the NEXT physical slot.
-                // Historical PES margins are a conservative extra gate, not
-                // proof of a complete receiver buffer model.
-                const auto& av = observerPesDeadline_.audio();
-                const auto& vv = observerPesDeadline_.video();
-                const bool audioSafe = av.completed != 0 && av.late == 0 &&
-                    av.minEndUs >= static_cast<std::int64_t>(ObserverPcrReserve::kMinLeadUs);
-                const bool videoSafe = vv.completed != 0 && vv.late == 0 &&
-                    vv.minEndUs >= static_cast<std::int64_t>(ObserverPcrReserve::kMinLeadUs);
-                const bool adaptiveSlot = emitUseful && !reserveSlot &&
-                    observerAdaptiveReserve_ && !observerDeadlineUnsafe_ &&
-                    observerReserve_.eligible(sourcePayloadBitrate_, targetBitrate_,
-                        queuedBytes(), nativeDtsFits(emittedUsefulPackets_,
-                            observerPcrClock_.predict(outputSlotCounter_+1, targetBitrate_)),
-                        audioSafe, videoSafe);
+                // V660: lifetime minima are diagnostics, not a permanent
+                // admission latch. Require fresh completed PES samples and
+                // current queued audio/video transport estimates.
+                bool adaptiveSlot = false;
+                if (emitUseful && !reserveSlot && observerAdaptiveReserve_ &&
+                    !observerDeadlineUnsafe_) {
+                    using Block = ObserverPcrReserve::Block;
+                    const auto block = observerReserve_.block(sourcePayloadBitrate_,
+                        targetBitrate_, queuedBytes());
+                    if (block == Block::Rate) ++reserveRateBlocked_;
+                    else if (block == Block::Queue) ++reserveQueueBlocked_;
+                    else if (block == Block::Credit) ++reserveCreditBlocked_;
+                    else {
+                        const auto now = observerPcrClock_.predict(outputSlotCounter_, targetBitrate_);
+                        const auto next = observerPcrClock_.predict(outputSlotCounter_+1, targetBitrate_);
+                        adaptiveSlot = observerPesDeadline_.recentAudioSafe(now, ObserverPcrReserve::kMinLeadUs) &&
+                            observerPesDeadline_.recentVideoSafe(now, ObserverPcrReserve::kMinLeadUs) &&
+                            observerAudioPriority_.reserveFits(emittedUsefulPackets_, now, targetBitrate_) &&
+                            nativeDtsFits(emittedUsefulPackets_, next) &&
+                            reserveVideoFits(now);
+                        if (!adaptiveSlot) ++reserveDtsBlocked_;
+                    }
+                }
                 const bool dtsFits = observerNativeDtsGuard_ && !observerDeadlineUnsafe_ &&
                     nativeDtsFits(emittedUsefulPackets_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
@@ -528,6 +534,22 @@ void CbrTsPacer::observeArrival(
 
     arrivalWindowStart_ = now;
     arrivalWindowPackets_ = 0;
+}
+
+bool CbrTsPacer::reserveVideoFits(std::uint64_t now) const noexcept {
+    // nativeDtsFits covers the upcoming complete native bracket. Also
+    // cover any remaining payload of the preceding, already open PES.
+    if (observerPcrLookahead_.empty()) return false;
+    const auto head = emittedUsefulPackets_;
+    const auto first = observerPcrLookahead_.front().index;
+    if (first < head || first - head >= queuedPackets_.size() ||
+        first - head > 65536) return false;
+    for (auto count = first - head; count > 0; --count) {
+        const auto& p = queuedPackets_[static_cast<std::size_t>(count-1)];
+        if (p[0] == kSyncByte && packetPid(p) == referencePcrPid_ && (p[3]&0x10U))
+            return observerPesDeadline_.openVideoFits(now, count, targetBitrate_);
+    }
+    return true;
 }
 
 bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept {

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include "media/ObserverDtsReserveWindow.h"
 
 namespace dvbstreamer5::media::mpegts {
 
@@ -20,7 +21,18 @@ public:
     };
     const Stats& video() const noexcept { return stats_[0]; }
     const Stats& audio() const noexcept { return stats_[1]; }
-    void resetOpen() noexcept { tracks_ = {}; packetLeadValid_ = false; }
+    void resetOpen() noexcept { tracks_ = {}; recent_ = {}; packetLeadValid_ = false; }
+    bool recentVideoSafe(std::uint64_t now, std::int64_t minUs) const noexcept {
+        return recent_[0].safe(now, minUs);
+    }
+    bool recentAudioSafe(std::uint64_t now, std::int64_t minUs) const noexcept {
+        return recent_[1].safe(now, minUs);
+    }
+    bool openVideoFits(std::uint64_t now, std::uint64_t packets,
+                       std::uint64_t bitrate) const noexcept {
+        return tracks_[0].active &&
+            ObserverDtsReserveWindow::fits(now, tracks_[0].dtsTicks, packets, bitrate);
+    }
     bool packetLeadValid() const noexcept { return packetLeadValid_; }
     std::int64_t packetLeadUs() const noexcept { return packetLeadUs_; }
 
@@ -57,6 +69,7 @@ public:
             if (!t.active || t.pid != pid) continue;
             ++t.packets;
             t.endUs = lead(t.dtsTicks, pcr);
+            t.endPcr = pcr;
             packetLeadValid_ = true;
             packetLeadUs_ = t.endUs;
         }
@@ -69,6 +82,7 @@ private:
         std::uint16_t pid = 0;
         std::uint64_t dtsTicks = 0, packets = 0;
         std::int64_t startUs = 0, endUs = 0;
+        std::uint64_t endPcr = 0;
     };
     static std::int64_t lead(std::uint64_t dts, std::uint64_t pcr) noexcept {
         const auto forward = (dts % kWrap + kWrap - pcr % kWrap) % kWrap;
@@ -85,6 +99,7 @@ private:
             if (t.packets * 188ULL > s.maxTsBytes) s.maxTsBytes = t.packets * 188ULL;
             if (t.endUs < 0) ++s.late;
             ++s.completed;
+            recent_[i].record(t.endUs, t.endPcr);
         }
         t = {};
     }
@@ -92,6 +107,7 @@ private:
     std::int64_t packetLeadUs_ = 0;
     std::array<Track, 2> tracks_{};
     std::array<Stats, 2> stats_{};
+    std::array<ObserverDtsReserveWindow::Recent, 2> recent_{};
 };
 
 } // namespace dvbstreamer5::media::mpegts
