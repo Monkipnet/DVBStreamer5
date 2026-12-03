@@ -66,6 +66,10 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
+      - name: V661 bounded dynamic observer PCR reserve
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_dynamic_reserve_v661.cpp -o /tmp/observer-dynamic-reserve-v661
+          /tmp/observer-dynamic-reserve-v661
       - name: V660 recent DTS reserve recovery
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_dts_reserve_v660.cpp -o /tmp/observer-dts-reserve-v660

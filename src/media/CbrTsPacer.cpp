@@ -205,28 +205,35 @@ bool CbrTsPacer::emitDatagram(
                     sourcePayloadBitrate_ <= targetBitrate_ - ObserverPcrClock::kExtraBitrate;
                 const bool queueReserve = queuedBytes() < 7U * 1024U * 1024U;
                 const bool reserveSlot = rateReserve && queueReserve;
-                // V660: lifetime minima are diagnostics, not a permanent
-                // admission latch. Require fresh completed PES samples and
-                // current queued audio/video transport estimates.
+                // V661: high short-window source rate is not a veto for
+                // the bounded adaptive loan. Project the additional slots
+                // against V660's fresh PES and queued deadline checks.
                 bool adaptiveSlot = false;
                 if (emitUseful && !reserveSlot && observerAdaptiveReserve_ &&
                     !observerDeadlineUnsafe_) {
                     using Block = ObserverPcrReserve::Block;
-                    const auto block = observerReserve_.block(sourcePayloadBitrate_,
-                        targetBitrate_, queuedBytes());
-                    if (block == Block::Rate) ++reserveRateBlocked_;
-                    else if (block == Block::Queue) ++reserveQueueBlocked_;
-                    else if (block == Block::Credit) ++reserveCreditBlocked_;
-                    else {
-                        const auto now = observerPcrClock_.predict(outputSlotCounter_, targetBitrate_);
-                        const auto next = observerPcrClock_.predict(outputSlotCounter_+1, targetBitrate_);
-                        adaptiveSlot = observerPesDeadline_.recentAudioSafe(now, ObserverPcrReserve::kMinLeadUs) &&
-                            observerPesDeadline_.recentVideoSafe(now, ObserverPcrReserve::kMinLeadUs) &&
-                            observerAudioPriority_.reserveFits(emittedUsefulPackets_, now, targetBitrate_) &&
-                            nativeDtsFits(emittedUsefulPackets_, next) &&
-                            reserveVideoFits(now);
-                        if (!adaptiveSlot) ++reserveDtsBlocked_;
-                    }
+                    reservePeakEstimate_ = (std::max)(reservePeakEstimate_, sourcePayloadBitrate_);
+                    const auto now = observerPcrClock_.predict(outputSlotCounter_, targetBitrate_);
+                    const bool recentSafe =
+                        observerPesDeadline_.recentAudioSafe(now, ObserverPcrReserve::kMinLeadUs) &&
+                        observerPesDeadline_.recentVideoSafe(now, ObserverPcrReserve::kMinLeadUs);
+                    const auto plan = observerReserve_.plan(sourcePayloadBitrate_, targetBitrate_,
+                        queuedBytes(), [&](std::uint64_t extra) {
+                            if (!recentSafe) return false;
+                            const auto projected = observerPcrClock_.predict(
+                                outputSlotCounter_ + extra - 1, targetBitrate_);
+                            const auto next = observerPcrClock_.predict(
+                                outputSlotCounter_ + extra, targetBitrate_);
+                            return observerAudioPriority_.reserveFits(emittedUsefulPackets_, projected, targetBitrate_) &&
+                                nativeDtsFits(emittedUsefulPackets_, next) &&
+                                reserveVideoFits(projected);
+                        });
+                    reserveLimit_ = plan.limit;
+                    if (plan.block == Block::Rate) ++reserveRateBlocked_;
+                    else if (plan.block == Block::Queue) ++reserveQueueBlocked_;
+                    else if (plan.block == Block::Credit) ++reserveCreditBlocked_;
+                    else if (plan.block == Block::Deadline) ++reserveDtsBlocked_;
+                    else adaptiveSlot = true;
                 }
                 const bool dtsFits = observerNativeDtsGuard_ && !observerDeadlineUnsafe_ &&
                     nativeDtsFits(emittedUsefulPackets_,
@@ -240,7 +247,12 @@ bool CbrTsPacer::emitDatagram(
                         lastReferencePayloadCc_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
                     noteObserverPcr();
-                    if (adaptiveSlot) observerReserve_.borrow();
+                    if (adaptiveSlot) {
+                        observerReserve_.borrow(reserveLimit_);
+                        if (sourcePayloadBitrate_ > targetBitrate_ &&
+                            sourcePayloadBitrate_ - targetBitrate_ > ObserverPcrReserve::kExtraRate)
+                            ++reserveRateBypassed_;
+                    }
                     ++clockOnlyPcrPackets_;
                     ++outputSlotCounter_;
                     continue;

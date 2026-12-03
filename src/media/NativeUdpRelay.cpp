@@ -1378,6 +1378,8 @@ void NativeUdpRelay::run() {
                 deferredRate = 0, deferredQueue = 0;
             std::uint64_t reserveRateBlocked=0, reserveQueueBlocked=0,
                 reserveCreditBlocked=0, reserveDtsBlocked=0;
+            std::uint64_t reservePeakDebt=0, reserveLimit=0, reserveRateBypassed=0,
+                reservePeakEstimate=0, reserveEstimate=0;
             std::uint64_t deferredBudget = 0, deferredAnchor = 0,
                 deferredUnsafe = 0, deferredClock = 0;
             std::uint64_t pcrInserted = 0, pcrRestamped = 0, pcrPhaseUs = 0,
@@ -1474,6 +1476,11 @@ void NativeUdpRelay::run() {
                     adaptiveReserve = observedCbrPacer->observerAdaptiveReserve();
                     reserveBorrowed = observedCbrPacer->observerReserveBorrowed();
                     reserveDebt = observedCbrPacer->observerReserveDebt();
+                    reservePeakDebt = observedCbrPacer->observerReservePeakDebt();
+                    reserveLimit = observedCbrPacer->observerReserveLimit();
+                    reserveRateBypassed = observedCbrPacer->observerReserveRateBypassed();
+                    reservePeakEstimate = observedCbrPacer->observerReservePeakEstimate();
+                    reserveEstimate = observedCbrPacer->observerReserveEstimate();
                     reserveRateBlocked = observedCbrPacer->observerReserveRateBlocked();
                     reserveQueueBlocked = observedCbrPacer->observerReserveQueueBlocked();
                     reserveCreditBlocked = observedCbrPacer->observerReserveCreditBlocked();
@@ -1524,6 +1531,11 @@ void NativeUdpRelay::run() {
                         << " adaptive_reserve=" << (adaptiveReserve ? 1 : 0)
                         << " reserve_borrowed=" << reserveBorrowed
                         << " reserve_debt=" << reserveDebt
+                        << " reserve_peak_debt=" << reservePeakDebt
+                        << " reserve_last_limit=" << reserveLimit
+                        << " reserve_rate_bypassed=" << reserveRateBypassed
+                        << " reserve_peak_estimate_bps=" << reservePeakEstimate
+                        << " reserve_estimate_bps=" << reserveEstimate
                         << " reserve_rate_blocked=" << reserveRateBlocked
                         << " reserve_queue_blocked=" << reserveQueueBlocked
                         << " reserve_credit_blocked=" << reserveCreditBlocked
