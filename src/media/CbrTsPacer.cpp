@@ -680,7 +680,7 @@ void CbrTsPacer::beginObserverRefill(bool retry) noexcept {
                                : observerStableBytes_;
     observerRefillTargetBytes_ = (std::clamp)(learned, floor, ceiling);
     if (retry)
-        observerRefillTargetBytes_ = (std::min)(ceiling,
+        observerRefillTargetBytes_ = (std::min<std::uint64_t>)(ceiling,
             observerRefillTargetBytes_ + useful/16ULL); // +500 ms once
     observerOutagePending_ = observerRefill_ = observerOutageFirstPcr_ = true;
     observerRefillStart_ = observerRefillReadyBytes_ = 0;
