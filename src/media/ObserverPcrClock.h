@@ -8,7 +8,8 @@ namespace dvbstreamer5::media::mpegts {
 // V652: bounded experimental output clock for a selected transcoded SPTS.
 // The first emitted source PCR sets the phase. PES timestamps are untouched.
 // A large source/output phase error cannot safely be hidden by restamping:
-// signal a discontinuity on that original PCR and latch off until restart.
+// signal a discontinuity on that original PCR and latch off. V662 permits
+// a separately proven recovery only after an observed drained input outage.
 class ObserverPcrClock {
 public:
     static constexpr std::uint64_t kHz = 27000000ULL;
@@ -36,6 +37,31 @@ public:
     std::uint64_t restamped() const noexcept { return restamped_; }
     std::int64_t lastPhaseTicks() const noexcept { return lastPhaseTicks_; }
     std::uint64_t acceptedNativePhases() const noexcept { return acceptedNativePhases_; }
+
+    // Ordinary phase/deadline guards cannot acquire outage permission.
+    bool suspendForOutage() noexcept {
+        if (!active()) return false;
+        guardTripped_ = outageRecoveryAllowed_ = true;
+        return true;
+    }
+    void noteOutageReturn(std::uint64_t sourceTicks, std::uint64_t slot,
+                          std::uint64_t bitrate) noexcept {
+        if (!outageRecoveryAllowed_) return;
+        lastPhaseTicks_ = signedDelta(predict(slot, bitrate), sourceTicks);
+        const auto magnitude = static_cast<std::uint64_t>(
+            lastPhaseTicks_ < 0 ? -lastPhaseTicks_ : lastPhaseTicks_);
+        if (magnitude > maxPhaseTicks_) maxPhaseTicks_ = magnitude;
+    }
+    bool recoverAfterOutage(std::uint64_t sourceTicks, std::uint64_t slot,
+                            bool verified) noexcept {
+        if (!guardTripped_ || !outageRecoveryAllowed_ || !verified) return false;
+        anchorTicks_ = previousSourceTicks_ = sourceTicks % kWrap;
+        anchorSlot_ = slot;
+        anchored_ = true;
+        guardTripped_ = outageRecoveryAllowed_ = false;
+        lastPhaseTicks_ = 0;
+        return true;
+    }
 
     std::uint64_t predict(std::uint64_t slot, std::uint64_t bitrate) const noexcept {
         if (bitrate == 0 || slot < anchorSlot_) return anchorTicks_;
@@ -102,7 +128,7 @@ private:
         return forward < kWrap / 2ULL ? static_cast<std::int64_t>(forward)
             : -static_cast<std::int64_t>(kWrap - forward);
     }
-    bool anchored_ = false, guardTripped_ = false;
+    bool anchored_ = false, guardTripped_ = false, outageRecoveryAllowed_ = false;
     std::uint64_t anchorTicks_ = 0, anchorSlot_ = 0;
     std::uint64_t maxPhaseTicks_ = 0, restamped_ = 0;
     std::int64_t lastPhaseTicks_ = 0;

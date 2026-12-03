@@ -127,6 +127,37 @@ bool CbrTsPacer::emitDatagram(
             }
             observerAudioPriority_.retireBefore(emittedUsefulPackets_);
         }
+        // V662: one second of drained FIFO, not an arbitrary phase error,
+        // authorizes recovery. Preserve physical CBR, no invented PCR.
+        if (observerNativeDtsGuard_ && observerTimelineActive_) {
+            if (queuedPackets_.empty()) {
+                if (observerPcrClock_.active() && !observerDeadlineUnsafe_ &&
+                    ++observerEmptySlots_ >= (targetBitrate_ + 1503ULL) / 1504ULL &&
+                    observerPcrClock_.suspendForOutage()) {
+                    ++observerOutages_;
+                    observerOutagePending_ = observerRefill_ = observerOutageFirstPcr_ = true;
+                    observerRefillStart_ = 0;
+                    observerRecoveryAnchorValid_ = observerFallbackAnchorValid_ = false;
+                    observerPesDeadline_.resetOpen();
+                }
+                if (observerRefill_) observerRefillStart_ = 0;
+            } else {
+                observerEmptySlots_ = 0;
+                if (observerRefill_) {
+                    if (!observerRefillStart_) observerRefillStart_ = outputSlotCounter_;
+                    // At most 500 ms, or stop early at 1 MiB.
+                    const auto refillSlots = (targetBitrate_ + 3007ULL) / 3008ULL;
+                    if (outputSlotCounter_ - observerRefillStart_ < refillSlots &&
+                        queuedBytes() < 1024ULL * 1024ULL) {
+                        makeNullPacket(packet);
+                        ++outputSlotCounter_;
+                        continue;
+                    }
+                    observerRefill_ = false;
+                    sourceSchedule_.restartOutputAnchor();
+                }
+            }
+        }
         // V515 opt-in: the original PCR is carried once per encoded video AU.
         // A 150-KiB P-frame takes ~154 ms at 8 Mbit/s, so a nominal 40-ms
         // source-PCR interval can leave WISI without a PCR for >100 ms.
@@ -280,7 +311,7 @@ bool CbrTsPacer::emitDatagram(
         std::uint64_t audioClock = 0;
         const bool primaryAudioClock = observerPcrClock_.active() && !observerDeadlineUnsafe_;
         const bool fallbackAudioClock = observerNativeDtsGuard_ &&
-            observerPcrClock_.guardTripped() && trustedFallbackPcr(audioClock);
+            observerPcrClock_.guardTripped() && !observerOutagePending_ && trustedFallbackPcr(audioClock);
         if (primaryAudioClock)
             audioClock = observerPcrClock_.predict(outputSlotCounter_, targetBitrate_);
         if (observerDeadlineScheduling_ && observerTimelineActive_ &&
@@ -338,8 +369,32 @@ bool CbrTsPacer::emitDatagram(
                             observerPcrLookahead_[0].index == originalIndex &&
                             observerPcrLookahead_[1].index > originalIndex
                                 ? (observerPcrLookahead_[1].index-originalIndex)*188ULL : 0ULL;
+                        // Check the complete bracket before popping the head.
+                        const bool recovering = observerOutagePending_ &&
+                            observerPcrClock_.guardTripped();
+                        const bool native = recovering &&
+                            ObserverNativeDtsGuard::nativeVideo(packet, pcrTicks);
+                        const bool recovered = recovering && !observerOutageFirstPcr_ &&
+                            outageRecoveryFits(packet, pcrTicks, originalIndex) &&
+                            observerPcrClock_.recoverAfterOutage(pcrTicks, outputSlotCounter_, true);
+                        if (recovering) {
+                            if (observerOutageFirstPcr_) {
+                                observerPcrClock_.noteOutageReturn(pcrTicks, outputSlotCounter_, targetBitrate_);
+                                packet[5] |= 0x80U;
+                                observerOutageFirstPcr_ = false;
+                            }
+                            observerRecoveryAnchorValid_ = native && !discontinuity;
+                            observerRecoveryPcr_ = pcrTicks;
+                            observerRecoverySlot_ = outputSlotCounter_;
+                        }
+                        if (recovered) {
+                            ++observerRecoveries_;
+                            observerOutagePending_ = false;
+                            observerDeadlineUnsafe_ = observerFallbackAnchorValid_ = false;
+                            observerPesDeadline_.resetOpen();
+                        }
                         if (!observerPcrLookahead_.empty()) observerPcrLookahead_.pop_front();
-                        if (observerTimelineActive_ && !observerPcrClock_.guardTripped()) {
+                        if (observerTimelineActive_ && !observerPcrClock_.guardTripped() && !recovered) {
                             const auto result = observerPcrClock_.observe(pcrTicks,
                                 outputSlotCounter_, targetBitrate_, discontinuity,
                                 fit, observerDeadlineUnsafe_);
@@ -573,6 +628,45 @@ bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noex
     const auto step = ObserverNativeDtsGuard::delta(second.ticks, first.ticks);
     if (step <= 0 || step > static_cast<std::int64_t>(ObserverNativeDtsGuard::kHz)) return false;
     return ObserverNativeDtsGuard::fits(now, first.ticks, second.index-head, targetBitrate_);
+}
+
+bool CbrTsPacer::outageRecoveryFits(const Packet& packet, std::uint64_t sourceTicks,
+                                    std::uint64_t originalIndex) const noexcept {
+    using G = ObserverNativeDtsGuard;
+    if (!observerRecoveryAnchorValid_ ||
+        !G::nativeVideo(packet, sourceTicks) ||
+        observerPcrLookahead_.size() < 2 ||
+        observerPcrLookahead_[0].index != originalIndex ||
+        !nativeDtsFits(originalIndex, sourceTicks)) return false;
+    const auto step = G::delta(sourceTicks, observerRecoveryPcr_);
+    const auto physical = static_cast<std::uint64_t>(
+        static_cast<unsigned __int128>(outputSlotCounter_ - observerRecoverySlot_) *
+        1504ULL * G::kHz / targetBitrate_);
+    if (step <= 0 || step > static_cast<std::int64_t>(G::kHz/10) ||
+        physical > G::kHz/5 ||
+        std::abs(static_cast<std::int64_t>(physical) - step) >
+            static_cast<std::int64_t>(G::kHz/10)) return false;
+    const auto count = observerPcrLookahead_[1].index - originalIndex;
+    // Current original already popped; check all remaining queued positions.
+    if (count < 2 || count > 4096 || count - 1 > queuedPackets_.size()) return false;
+    const auto period = targetBitrate_ * 20ULL / 1504000ULL;
+    if (period < 2) return false;
+    ObserverPesDeadline probe;
+    probe.observe(packet, sourceTicks);
+    bool audioProof = false;
+    for (std::uint64_t i = 1; i < count; ++i) {
+        const auto& q = queuedPackets_[static_cast<std::size_t>(i-1)];
+        if (q[0] != kSyncByte) return false;
+        const auto extra = (i + period - 2) / (period - 1) + 1;
+        const auto ticks = static_cast<std::uint64_t>(
+            static_cast<unsigned __int128>(i + extra) * 1504ULL * G::kHz / targetBitrate_);
+        probe.observe(q, (sourceTicks + ticks) % G::kWrap);
+        if (probe.packetLeadValid()) {
+            if (probe.packetLeadUs() < 50000 || probe.packetLeadUs() > 1000000) return false;
+            if ((q[1] & 0x40U) && packetPid(q) != referencePcrPid_) audioProof = true;
+        }
+    }
+    return audioProof;
 }
 
 bool CbrTsPacer::trustedFallbackPcr(std::uint64_t& now) const noexcept {

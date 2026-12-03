@@ -1386,6 +1386,8 @@ void NativeUdpRelay::run() {
                 pcrGapUs = 0, pcrDeferred = 0, pcrQueueBytes = 0,
                 pcrPrefetched = 0, audioPriorityPackets = 0, audioPriorityDistance = 0;
             std::int64_t pcrLastPhaseUs = 0;
+            std::uint64_t pcrOutages = 0, pcrRecoveries = 0;
+            bool pcrRecoveryPending = false;
             std::uint64_t dtsAccepted=0,dtsRejected=0,fallbackAudio=0,guardHeadBytes=0,deadlineViolations=0;
             dvbstreamer5::media::mpegts::ObserverPesDeadline::Stats videoDeadline, audioDeadline;
             {
@@ -1495,6 +1497,9 @@ void NativeUdpRelay::run() {
                     audioPriorityPackets = observedCbrPacer->observerAudioPriorityPackets();
                     audioPriorityDistance = observedCbrPacer->observerAudioPriorityMaxDistance();
                     pcrLastPhaseUs = observedCbrPacer->observerPcrLastPhaseUs();
+                    pcrOutages = observedCbrPacer->observerOutages();
+                    pcrRecoveries = observedCbrPacer->observerRecoveries();
+                    pcrRecoveryPending = observedCbrPacer->observerRecoveryPending();
                     dtsAccepted=observedCbrPacer->observerDtsAcceptedPhases();
                     dtsRejected=observedCbrPacer->observerDtsRejectedPhases();
                     fallbackAudio=observedCbrPacer->observerFallbackAudioPackets();
@@ -1563,7 +1568,11 @@ void NativeUdpRelay::run() {
                         << " audio_pes_max_ts_bytes=" << audioDeadline.maxTsBytes
                         << " audio_min_start_lead_us=" << audioDeadline.minStartUs
                         << " audio_min_end_lead_us=" << audioDeadline.minEndUs
-                        << " action=" << (pcrGuard ? "original_pcr_until_restart" : "bounded_output_clock")
+                        << " input_outages=" << pcrOutages
+                        << " guard_recoveries=" << pcrRecoveries
+                        << " recovery_pending=" << (pcrRecoveryPending ? 1 : 0)
+                        << " action=" << (pcrGuard ? (pcrRecoveryPending ?
+                            "original_pcr_wait_recovery" : "original_pcr_until_restart") : "bounded_output_clock")
                         << '\n';
                 std::cerr << message.str();
             }

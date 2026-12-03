@@ -84,6 +84,9 @@ public:
     bool observerPcrSmoothingRequested() const noexcept { return observerPcrSmoothing_; }
     bool observerPcrSmoothingActive() const noexcept { return observerPcrClock_.active(); }
     bool observerPcrGuardTripped() const noexcept { return observerPcrClock_.guardTripped(); }
+    std::uint64_t observerOutages() const noexcept { return observerOutages_; }
+    std::uint64_t observerRecoveries() const noexcept { return observerRecoveries_; }
+    bool observerRecoveryPending() const noexcept { return observerOutagePending_; }
     std::uint64_t observerPcrRestamped() const noexcept { return observerPcrClock_.restamped(); }
     std::uint64_t observerPcrMaxPhaseUs() const noexcept { return observerPcrClock_.maxPhaseTicks() / 27ULL; }
     std::uint64_t observerPcrMaxGapUs() const noexcept {
@@ -272,6 +275,13 @@ private:
     bool observerDeadlineUnsafe_ = false, observerFallbackAnchorValid_ = false;
     std::uint64_t observerFallbackPcr_ = 0, observerFallbackSlot_ = 0;
     bool nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept;
+    bool outageRecoveryFits(const Packet& packet, std::uint64_t sourceTicks,
+                            std::uint64_t originalIndex) const noexcept;
+    std::uint64_t observerEmptySlots_ = 0, observerRefillStart_ = 0;
+    std::uint64_t observerOutages_ = 0, observerRecoveries_ = 0;
+    bool observerOutagePending_ = false, observerRefill_ = false;
+    bool observerOutageFirstPcr_ = false, observerRecoveryAnchorValid_ = false;
+    std::uint64_t observerRecoveryPcr_ = 0, observerRecoverySlot_ = 0;
     bool trustedFallbackPcr(std::uint64_t& now) const noexcept;
     void observeDeadlinePacket(const Packet& packet, std::uint64_t now) noexcept;
     ObserverAudioPriority observerAudioPriority_;

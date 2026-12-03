@@ -45,6 +45,9 @@ public:
         previousPcr_ = pcr;
     }
 
+    // Preserve the source packet mapping; rebase only the physical epoch.
+    void restartOutputAnchor() noexcept { anchored_ = false; }
+
     bool ready() const noexcept { return intervalPackets_ != 0; }
 
     bool hasLookahead(std::uint64_t index) const noexcept {
