@@ -1387,7 +1387,9 @@ void NativeUdpRelay::run() {
                 pcrPrefetched = 0, audioPriorityPackets = 0, audioPriorityDistance = 0;
             std::int64_t pcrLastPhaseUs = 0;
             std::uint64_t pcrOutages = 0, pcrRecoveries = 0;
-            bool pcrRecoveryPending = false;
+            bool pcrRecoveryPending = false, reservoirRefilling = false;
+            std::uint64_t reservoirTarget=0, reservoirStable=0, reservoirReady=0,
+                reservoirTimeouts=0, reservoirRetries=0;
             std::uint64_t dtsAccepted=0,dtsRejected=0,fallbackAudio=0,guardHeadBytes=0,deadlineViolations=0;
             dvbstreamer5::media::mpegts::ObserverPesDeadline::Stats videoDeadline, audioDeadline;
             {
@@ -1500,6 +1502,12 @@ void NativeUdpRelay::run() {
                     pcrOutages = observedCbrPacer->observerOutages();
                     pcrRecoveries = observedCbrPacer->observerRecoveries();
                     pcrRecoveryPending = observedCbrPacer->observerRecoveryPending();
+                    reservoirRefilling = observedCbrPacer->observerReservoirRefilling();
+                    reservoirTarget = observedCbrPacer->observerReservoirTarget();
+                    reservoirStable = observedCbrPacer->observerReservoirStable();
+                    reservoirReady = observedCbrPacer->observerReservoirReady();
+                    reservoirTimeouts = observedCbrPacer->observerReservoirTimeouts();
+                    reservoirRetries = observedCbrPacer->observerReservoirRetries();
                     dtsAccepted=observedCbrPacer->observerDtsAcceptedPhases();
                     dtsRejected=observedCbrPacer->observerDtsRejectedPhases();
                     fallbackAudio=observedCbrPacer->observerFallbackAudioPackets();
@@ -1571,6 +1579,12 @@ void NativeUdpRelay::run() {
                         << " input_outages=" << pcrOutages
                         << " guard_recoveries=" << pcrRecoveries
                         << " recovery_pending=" << (pcrRecoveryPending ? 1 : 0)
+                        << " reservoir_target_bytes=" << reservoirTarget
+                        << " reservoir_stable_bytes=" << reservoirStable
+                        << " reservoir_ready_bytes=" << reservoirReady
+                        << " reservoir_refilling=" << (reservoirRefilling ? 1 : 0)
+                        << " reservoir_timeouts=" << reservoirTimeouts
+                        << " reservoir_retries=" << reservoirRetries
                         << " action=" << (pcrGuard ? (pcrRecoveryPending ?
                             "original_pcr_wait_recovery" : "original_pcr_until_restart") : "bounded_output_clock")
                         << '\n';

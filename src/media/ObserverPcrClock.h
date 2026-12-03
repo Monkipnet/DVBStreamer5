@@ -44,6 +44,14 @@ public:
         guardTripped_ = outageRecoveryAllowed_ = true;
         return true;
     }
+    // V663 caller must prove a recovered outage, recent anchor starvation
+    // and an unused retry budget. Never authorize actual unsafe deadlines.
+    bool allowReservoirRetry(bool verified) noexcept {
+        if (!guardTripped_ || outageRecoveryAllowed_ || !verified ||
+            lastPhaseTicks_ <= static_cast<std::int64_t>(kMaxPhaseTicks)) return false;
+        outageRecoveryAllowed_ = true;
+        return true;
+    }
     void noteOutageReturn(std::uint64_t sourceTicks, std::uint64_t slot,
                           std::uint64_t bitrate) noexcept {
         if (!outageRecoveryAllowed_) return;

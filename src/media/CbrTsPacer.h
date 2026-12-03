@@ -84,6 +84,12 @@ public:
     bool observerPcrSmoothingRequested() const noexcept { return observerPcrSmoothing_; }
     bool observerPcrSmoothingActive() const noexcept { return observerPcrClock_.active(); }
     bool observerPcrGuardTripped() const noexcept { return observerPcrClock_.guardTripped(); }
+    std::uint64_t observerReservoirTarget() const noexcept { return observerRefillTargetBytes_; }
+    std::uint64_t observerReservoirStable() const noexcept { return observerStableBytes_; }
+    std::uint64_t observerReservoirReady() const noexcept { return observerRefillReadyBytes_; }
+    std::uint64_t observerReservoirTimeouts() const noexcept { return observerRefillTimeouts_; }
+    std::uint64_t observerReservoirRetries() const noexcept { return observerReservoirRetries_; }
+    bool observerReservoirRefilling() const noexcept { return observerRefill_; }
     std::uint64_t observerOutages() const noexcept { return observerOutages_; }
     std::uint64_t observerRecoveries() const noexcept { return observerRecoveries_; }
     bool observerRecoveryPending() const noexcept { return observerOutagePending_; }
@@ -282,6 +288,16 @@ private:
     bool observerOutagePending_ = false, observerRefill_ = false;
     bool observerOutageFirstPcr_ = false, observerRecoveryAnchorValid_ = false;
     std::uint64_t observerRecoveryPcr_ = 0, observerRecoverySlot_ = 0;
+    // V663: frozen pre-outage reservoir estimate, bounded refill and one
+    // evidence-gated retry per recovered outage. No change to healthy pacing.
+    void sampleObserverReservoir() noexcept;
+    void beginObserverRefill(bool retry) noexcept;
+    bool observerReservoirRetryEligible(bool deadlineUnsafe) const noexcept;
+    std::uint64_t observerStableBytes_ = 0, observerSampleSlot_ = 0;
+    std::uint64_t observerRefillTargetBytes_ = 0, observerRefillReadyBytes_ = 0;
+    std::uint64_t observerRefillTimeouts_ = 0, observerReservoirRetries_ = 0;
+    std::uint64_t observerLastRecoverySlot_ = 0, observerLastStarvedSlot_ = 0;
+    bool observerRetryUsed_ = false, observerStarvedSinceRecovery_ = false;
     bool trustedFallbackPcr(std::uint64_t& now) const noexcept;
     void observeDeadlinePacket(const Packet& packet, std::uint64_t now) noexcept;
     ObserverAudioPriority observerAudioPriority_;

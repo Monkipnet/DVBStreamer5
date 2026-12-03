@@ -115,6 +115,7 @@ bool CbrTsPacer::emitDatagram(
     }
     pace = (std::max<std::uint64_t>)(1ULL, (std::min)(pace, targetBitrate_));
 
+    sampleObserverReservoir();
     lastDatagramUsefulPackets_ = 0;
     for (Packet& packet : datagram) {
         // V654: retire already transmitted audio at its original FIFO
@@ -135,25 +136,29 @@ bool CbrTsPacer::emitDatagram(
                     ++observerEmptySlots_ >= (targetBitrate_ + 1503ULL) / 1504ULL &&
                     observerPcrClock_.suspendForOutage()) {
                     ++observerOutages_;
-                    observerOutagePending_ = observerRefill_ = observerOutageFirstPcr_ = true;
-                    observerRefillStart_ = 0;
-                    observerRecoveryAnchorValid_ = observerFallbackAnchorValid_ = false;
-                    observerPesDeadline_.resetOpen();
+                    observerRetryUsed_ = false;
+                    beginObserverRefill(false);
                 }
                 if (observerRefill_) observerRefillStart_ = 0;
             } else {
                 observerEmptySlots_ = 0;
                 if (observerRefill_) {
                     if (!observerRefillStart_) observerRefillStart_ = outputSlotCounter_;
-                    // At most 500 ms, or stop early at 1 MiB.
-                    const auto refillSlots = (targetBitrate_ + 3007ULL) / 3008ULL;
-                    if (outputSlotCounter_ - observerRefillStart_ < refillSlots &&
-                        queuedBytes() < 1024ULL * 1024ULL) {
+                    // V663: restore the pre-outage reservoir, not just one
+                    // short bracket. At most five seconds of physical slots;
+                    // preserve CBR and all queued payload during the wait.
+                    const auto refillSlots = (targetBitrate_ * 5ULL + 1503ULL) / 1504ULL;
+                    const bool enough = queuedBytes() >= observerRefillTargetBytes_ &&
+                        sourceSchedule_.hasLookahead(emittedUsefulPackets_) &&
+                        observerPcrLookahead_.size() >= 3;
+                    if (!enough && outputSlotCounter_ - observerRefillStart_ < refillSlots) {
                         makeNullPacket(packet);
                         ++outputSlotCounter_;
                         continue;
                     }
                     observerRefill_ = false;
+                    observerRefillReadyBytes_ = queuedBytes();
+                    if (!enough) ++observerRefillTimeouts_;
                     sourceSchedule_.restartOutputAnchor();
                 }
             }
@@ -296,7 +301,13 @@ bool CbrTsPacer::emitDatagram(
                     if (!rateReserve) ++observerDeferredRate_;
                     else if (!queueReserve) ++observerDeferredQueue_;
                 }
-                else if (observerPcrLookahead_.empty()) ++observerDeferredAnchor_;
+                else if (observerPcrLookahead_.empty()) {
+                    ++observerDeferredAnchor_;
+                    if (observerRecoveries_ && !observerOutagePending_) {
+                        observerLastStarvedSlot_ = outputSlotCounter_;
+                        observerStarvedSinceRecovery_ = true;
+                    }
+                }
                 else if (observerDeadlineUnsafe_) ++observerDeferredUnsafe_;
                 else ++observerDeferredClock_;
             }
@@ -389,6 +400,8 @@ bool CbrTsPacer::emitDatagram(
                         }
                         if (recovered) {
                             ++observerRecoveries_;
+                            observerLastRecoverySlot_ = outputSlotCounter_;
+                            observerStarvedSinceRecovery_ = false;
                             observerOutagePending_ = false;
                             observerDeadlineUnsafe_ = observerFallbackAnchorValid_ = false;
                             observerPesDeadline_.resetOpen();
@@ -409,6 +422,16 @@ bool CbrTsPacer::emitDatagram(
                                     if (observerPcrClock_.lastPhaseTicks() >
                                         static_cast<std::int64_t>(ObserverPcrClock::kMaxPhaseTicks) && !fit)
                                         ++observerDtsRejectedPhases_;
+                                    // An ordinary guard remains latched. Only
+                                    // the specific recovered-outage starvation
+                                    // pattern may spend its single retry.
+                                    if (!fit && !discontinuity &&
+                                        observerPcrClock_.allowReservoirRetry(
+                                            observerReservoirRetryEligible(observerDeadlineUnsafe_))) {
+                                        observerRetryUsed_ = true;
+                                        ++observerReservoirRetries_;
+                                        beginObserverRefill(true);
+                                    }
                                 } else observerPcrLookahead_.clear();
                             } else if (result.ticks != pcrTicks) {
                                 writePcr(packet, result.ticks);
@@ -630,10 +653,57 @@ bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noex
     return ObserverNativeDtsGuard::fits(now, first.ticks, second.index-head, targetBitrate_);
 }
 
+void CbrTsPacer::sampleObserverReservoir() noexcept {
+    if (!observerNativeDtsGuard_ || !observerPcrClock_.active() ||
+        observerOutagePending_ || observerDeadlineUnsafe_) return;
+    const auto sampleSlots = (targetBitrate_ + 6015ULL) / 6016ULL;
+    if (observerStableBytes_ && outputSlotCounter_ - observerSampleSlot_ < sampleSlots) return;
+    observerSampleSlot_ = outputSlotCounter_;
+    const auto bytes = static_cast<std::uint64_t>(queuedBytes());
+    if (!bytes || (observerRecoveries_ && bytes < observerRefillTargetBytes_/2)) return;
+    // Fast upward adaptation, slow downward decay: do not learn the
+    // draining tail as the normal reservoir immediately before an outage.
+    if (!observerStableBytes_) observerStableBytes_ = bytes;
+    else if (bytes > observerStableBytes_)
+        observerStableBytes_ += (bytes - observerStableBytes_ + 3)/4;
+    else observerStableBytes_ -= (observerStableBytes_ - bytes)/32;
+}
+
+void CbrTsPacer::beginObserverRefill(bool retry) noexcept {
+    const auto measured = sourcePayloadBitrate_ ? sourcePayloadBitrate_ : targetBitrate_;
+    const auto useful = (std::min)(measured, targetBitrate_);
+    // 1.5 s floor for PES jitter; 4.5 s target ceiling leaves margin
+    // inside the 5 s wait. Hard memory cap below the 8 MiB FIFO limit.
+    const auto floor = (std::min<std::uint64_t>)(4ULL*1024*1024, useful*3ULL/16ULL);
+    const auto ceiling = (std::min<std::uint64_t>)(4ULL*1024*1024, useful*9ULL/16ULL);
+    const auto learned = retry ? (std::max)(observerStableBytes_, observerRefillTargetBytes_)
+                               : observerStableBytes_;
+    observerRefillTargetBytes_ = (std::clamp)(learned, floor, ceiling);
+    if (retry)
+        observerRefillTargetBytes_ = (std::min)(ceiling,
+            observerRefillTargetBytes_ + useful/16ULL); // +500 ms once
+    observerOutagePending_ = observerRefill_ = observerOutageFirstPcr_ = true;
+    observerRefillStart_ = observerRefillReadyBytes_ = 0;
+    observerRecoveryAnchorValid_ = observerFallbackAnchorValid_ = false;
+    observerStarvedSinceRecovery_ = false;
+    observerPesDeadline_.resetOpen();
+}
+
+bool CbrTsPacer::observerReservoirRetryEligible(bool deadlineUnsafe) const noexcept {
+    if (!observerRecoveries_ || observerRetryUsed_ || observerOutagePending_ ||
+        deadlineUnsafe || !observerStarvedSinceRecovery_ ||
+        queuedBytes() >= observerRefillTargetBytes_/2) return false;
+    const auto tenSeconds = targetBitrate_*10ULL/1504ULL;
+    const auto tenMinutes = targetBitrate_*600ULL/1504ULL;
+    return outputSlotCounter_ - observerLastStarvedSlot_ <= tenSeconds &&
+           outputSlotCounter_ - observerLastRecoverySlot_ <= tenMinutes;
+}
+
 bool CbrTsPacer::outageRecoveryFits(const Packet& packet, std::uint64_t sourceTicks,
                                     std::uint64_t originalIndex) const noexcept {
     using G = ObserverNativeDtsGuard;
     if (!observerRecoveryAnchorValid_ ||
+        queuedBytes() < observerRefillTargetBytes_/2 ||
         !G::nativeVideo(packet, sourceTicks) ||
         observerPcrLookahead_.size() < 2 ||
         observerPcrLookahead_[0].index != originalIndex ||
