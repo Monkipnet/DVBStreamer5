@@ -225,11 +225,23 @@ bool CbrTsPacer::emitDatagram(
         // Prefer a NULL slot, but reserve a slot when due and the measured
         // media rate and queue leave room for <=75.2 kbit/s extra overhead.
         // Do not consume a source packet or alter the V651 due() schedule.
+        const bool regularPcrDue = CbrOutputPcrSmoothingPolicy::due(outputSlotCounter_,
+            lastOutputReferencePcrSlot_, targetBitrate_);
+        // V664: spend an idle slot at 15..20 ms ahead of a large native
+        // bracket, never displace useful media, urgent audio or debt repayment.
+        const bool earlyPcr = observerNativeDtsGuard_ && observerPcrClock_.active() &&
+            !regularPcrDue && !emitUseful && !observerReserve_.debt() &&
+            !observerDeadlineUnsafe_ && haveOutputReferencePcr_ &&
+            outputSlotCounter_ > lastOutputReferencePcrSlot_ &&
+            static_cast<unsigned __int128>(outputSlotCounter_ - lastOutputReferencePcrSlot_) *
+                1504000ULL >= static_cast<unsigned __int128>(targetBitrate_) * 15ULL &&
+            largeNativeBracketAhead() &&
+            observerAudioPriority_.choose(emittedUsefulPackets_,
+                observerPcrClock_.predict(outputSlotCounter_, targetBitrate_), targetBitrate_)
+                == ObserverAudioPriority::kNone;
         if (observerPcrSmoothing_ && observerTimelineActive_ && scheduled &&
             observerPcrClock_.active() && haveReferencePayloadCc_ &&
-            haveOutputReferencePcr_ &&
-            CbrOutputPcrSmoothingPolicy::due(outputSlotCounter_,
-                lastOutputReferencePcrSlot_, targetBitrate_)) {
+            haveOutputReferencePcr_ && (regularPcrDue || earlyPcr)) {
             std::uint64_t headTicks = 0;
             bool headReset = false;
             const bool realPcrDue = emitUseful &&
@@ -244,7 +256,7 @@ bool CbrTsPacer::emitDatagram(
                 // V661: high short-window source rate is not a veto for
                 // the bounded adaptive loan. Project the additional slots
                 // against V660's fresh PES and queued deadline checks.
-                bool adaptiveSlot = false;
+                bool adaptiveSlot = false, freshDeadlineLoan = false;
                 if (emitUseful && !reserveSlot && observerAdaptiveReserve_ &&
                     !observerDeadlineUnsafe_) {
                     using Block = ObserverPcrReserve::Block;
@@ -255,14 +267,20 @@ bool CbrTsPacer::emitDatagram(
                         observerPesDeadline_.recentVideoSafe(now, ObserverPcrReserve::kMinLeadUs);
                     const auto plan = observerReserve_.plan(sourcePayloadBitrate_, targetBitrate_,
                         queuedBytes(), [&](std::uint64_t extra) {
-                            if (!recentSafe) return false;
                             const auto projected = observerPcrClock_.predict(
                                 outputSlotCounter_ + extra - 1, targetBitrate_);
                             const auto next = observerPcrClock_.predict(
                                 outputSlotCounter_ + extra, targetBitrate_);
-                            return observerAudioPriority_.reserveFits(emittedUsefulPackets_, projected, targetBitrate_) &&
-                                nativeDtsFits(emittedUsefulPackets_, next) &&
-                                reserveVideoFits(projected);
+                            // A stale completed PES need not veto a loan
+                            // when complete current queued deadlines prove
+                            // a stronger 100-ms margin (legacy proof 50 ms).
+                            const auto lead = recentSafe ? 50000ULL : 100000ULL;
+                            const bool fits =
+                                observerAudioPriority_.reserveFits(emittedUsefulPackets_, projected, targetBitrate_, lead) &&
+                                nativeDtsFits(emittedUsefulPackets_, next, lead) &&
+                                reserveVideoFits(projected, lead);
+                            freshDeadlineLoan = fits && !recentSafe;
+                            return fits;
                         });
                     reserveLimit_ = plan.limit;
                     if (plan.block == Block::Rate) ++reserveRateBlocked_;
@@ -283,8 +301,10 @@ bool CbrTsPacer::emitDatagram(
                         lastReferencePayloadCc_,
                         observerPcrClock_.predict(outputSlotCounter_, targetBitrate_));
                     noteObserverPcr();
+                    if (earlyPcr) ++observerEarlyPcrSlots_;
                     if (adaptiveSlot) {
                         observerReserve_.borrow(reserveLimit_);
+                        if (freshDeadlineLoan) ++observerFreshDeadlineLoans_;
                         if (sourcePayloadBitrate_ > targetBitrate_ &&
                             sourcePayloadBitrate_ - targetBitrate_ > ObserverPcrReserve::kExtraRate)
                             ++reserveRateBypassed_;
@@ -293,6 +313,7 @@ bool CbrTsPacer::emitDatagram(
                     ++outputSlotCounter_;
                     continue;
                 }
+                if (regularPcrDue) {
                 ++observerPcrDeferredSlots_;
                 // V657: classify the first failed prerequisite in exactly
                 // the same order as the insertion predicate; telemetry only.
@@ -310,6 +331,7 @@ bool CbrTsPacer::emitDatagram(
                 }
                 else if (observerDeadlineUnsafe_) ++observerDeferredUnsafe_;
                 else ++observerDeferredClock_;
+                }
             }
         }
 
@@ -626,7 +648,7 @@ void CbrTsPacer::observeArrival(
     arrivalWindowPackets_ = 0;
 }
 
-bool CbrTsPacer::reserveVideoFits(std::uint64_t now) const noexcept {
+bool CbrTsPacer::reserveVideoFits(std::uint64_t now, std::uint64_t minLeadUs) const noexcept {
     // nativeDtsFits covers the upcoming complete native bracket. Also
     // cover any remaining payload of the preceding, already open PES.
     if (observerPcrLookahead_.empty()) return false;
@@ -637,12 +659,23 @@ bool CbrTsPacer::reserveVideoFits(std::uint64_t now) const noexcept {
     for (auto count = first - head; count > 0; --count) {
         const auto& p = queuedPackets_[static_cast<std::size_t>(count-1)];
         if (p[0] == kSyncByte && packetPid(p) == referencePcrPid_ && (p[3]&0x10U))
-            return observerPesDeadline_.openVideoFits(now, count, targetBitrate_);
+            return observerPesDeadline_.openVideoFits(now, count, targetBitrate_, minLeadUs);
     }
     return true;
 }
 
-bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept {
+bool CbrTsPacer::largeNativeBracketAhead() const noexcept {
+    if (observerPcrLookahead_.size() < 2) return false;
+    const auto& a = observerPcrLookahead_[0];
+    const auto& b = observerPcrLookahead_[1];
+    if (!a.nativeVideo || !b.nativeVideo || a.discontinuity || b.discontinuity ||
+        a.index < emittedUsefulPackets_ || b.index <= a.index) return false;
+    const auto step = ObserverNativeDtsGuard::delta(b.ticks, a.ticks);
+    return step > 0 && step <= static_cast<std::int64_t>(ObserverNativeDtsGuard::kHz) &&
+        (b.index-a.index)*1504000ULL >= targetBitrate_*150ULL;
+}
+
+bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now, std::uint64_t minLeadUs) const noexcept {
     if (observerPcrLookahead_.size() < 2) return false;
     const auto& first = observerPcrLookahead_[0];
     const auto& second = observerPcrLookahead_[1];
@@ -650,7 +683,7 @@ bool CbrTsPacer::nativeDtsFits(std::uint64_t head, std::uint64_t now) const noex
         second.discontinuity || first.index < head || second.index <= first.index) return false;
     const auto step = ObserverNativeDtsGuard::delta(second.ticks, first.ticks);
     if (step <= 0 || step > static_cast<std::int64_t>(ObserverNativeDtsGuard::kHz)) return false;
-    return ObserverNativeDtsGuard::fits(now, first.ticks, second.index-head, targetBitrate_);
+    return ObserverNativeDtsGuard::fits(now, first.ticks, second.index-head, targetBitrate_, minLeadUs);
 }
 
 void CbrTsPacer::sampleObserverReservoir() noexcept {

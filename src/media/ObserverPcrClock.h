@@ -31,6 +31,10 @@ public:
         return false;
     }
 
+    static bool selectedByDefault(std::string_view id, const char* selector) noexcept {
+        return !id.empty() && (!selector || selected(id, selector));
+    }
+
     bool active() const noexcept { return anchored_ && !guardTripped_; }
     bool guardTripped() const noexcept { return guardTripped_; }
     std::uint64_t maxPhaseTicks() const noexcept { return maxPhaseTicks_; }

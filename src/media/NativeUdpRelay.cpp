@@ -1197,13 +1197,14 @@ void NativeUdpRelay::run() {
                     // WISI/fixed-PCR exclusions remain in CbrTsPacer.
                     false, false, true,
                     config_.transcodedTransport &&
-                        dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                        dvbstreamer5::media::mpegts::ObserverPcrClock::selectedByDefault(
                             config_.streamId,
                             std::getenv("DVBSTREAMER5_OBSERVER_PCR_SMOOTH_STREAM_IDS")),
                     true, // V654 deadline scheduler
-                    dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
-                        config_.streamId,
-                        std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")),
+                    config_.transcodedTransport &&
+                        dvbstreamer5::media::mpegts::ObserverPcrClock::selectedByDefault(
+                            config_.streamId,
+                            std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")),
                     !dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
                         config_.streamId,
                         std::getenv("DVBSTREAMER5_DISABLE_OBSERVER_ADAPTIVE_RESERVE_STREAM_IDS")));
@@ -1388,6 +1389,7 @@ void NativeUdpRelay::run() {
             std::int64_t pcrLastPhaseUs = 0;
             std::uint64_t pcrOutages = 0, pcrRecoveries = 0;
             bool pcrRecoveryPending = false, reservoirRefilling = false;
+            std::uint64_t earlyPcrSlots=0, freshDeadlineLoans=0;
             std::uint64_t reservoirTarget=0, reservoirStable=0, reservoirReady=0,
                 reservoirTimeouts=0, reservoirRetries=0;
             std::uint64_t dtsAccepted=0,dtsRejected=0,fallbackAudio=0,guardHeadBytes=0,deadlineViolations=0;
@@ -1503,6 +1505,8 @@ void NativeUdpRelay::run() {
                     pcrRecoveries = observedCbrPacer->observerRecoveries();
                     pcrRecoveryPending = observedCbrPacer->observerRecoveryPending();
                     reservoirRefilling = observedCbrPacer->observerReservoirRefilling();
+                    earlyPcrSlots = observedCbrPacer->observerEarlyPcrSlots();
+                    freshDeadlineLoans = observedCbrPacer->observerFreshDeadlineLoans();
                     reservoirTarget = observedCbrPacer->observerReservoirTarget();
                     reservoirStable = observedCbrPacer->observerReservoirStable();
                     reservoirReady = observedCbrPacer->observerReservoirReady();
@@ -1585,6 +1589,8 @@ void NativeUdpRelay::run() {
                         << " reservoir_refilling=" << (reservoirRefilling ? 1 : 0)
                         << " reservoir_timeouts=" << reservoirTimeouts
                         << " reservoir_retries=" << reservoirRetries
+                        << " early_pcr_slots=" << earlyPcrSlots
+                        << " fresh_deadline_loans=" << freshDeadlineLoans
                         << " action=" << (pcrGuard ? (pcrRecoveryPending ?
                             "original_pcr_wait_recovery" : "original_pcr_until_restart") : "bounded_output_clock")
                         << '\n';

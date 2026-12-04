@@ -2230,7 +2230,7 @@ bool NativeTranscoderPipeline::ensureAudioEncoder(const codec::PcmAudioFrame&, s
         if (!mp2Encoder_->initialize(cfg, error)) return false;
     } else if (config_.audioCodec == "mp3") {
         mp3Encoder_ = std::make_unique<Mp3Encoder>();
-        const bool lowDelay = codec::vaapiStrictHrdForStream(config_.streamId,
+        const bool lowDelay = codec::mp3LowDelayEnabled(config_.streamId,
             std::getenv("DVBSTREAMER5_MP3_LOW_DELAY_STREAM_ID"));
         if (!mp3Encoder_->initialize(48000, 2,
               static_cast<std::uint32_t>(config_.audioBitrate), error, lowDelay)) return false;

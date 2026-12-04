@@ -29,14 +29,15 @@ struct ObserverNativeDtsGuard {
     // Count all intervening original packets, including other PIDs and
     // already-sent audio placeholders. Reserve 20-ms PCR overhead and
     // 50 ms of decode lead. Unknown/incomplete lookahead cannot qualify.
-    static bool fits(std::uint64_t now,std::uint64_t sourcePcr,std::uint64_t packets,std::uint64_t bitrate) noexcept {
+    static bool fits(std::uint64_t now,std::uint64_t sourcePcr,std::uint64_t packets,std::uint64_t bitrate,
+                     std::uint64_t minLeadUs=50000ULL) noexcept {
         if(!bitrate || !packets || packets>65536) return false;
         const auto period=bitrate*20ULL/1504000ULL;
         if(period<2) return false;
         const auto extra=(packets+period-2)/(period-1)+1;
         const auto time=(static_cast<unsigned __int128>(packets+extra)*1504ULL*kHz+bitrate-1)/bitrate;
         const auto lead=delta((sourcePcr+kHz/2)%kWrap,now);
-        return lead>0 && lead<=static_cast<std::int64_t>(kHz) && time+kHz/20<=static_cast<unsigned __int128>(lead);
+        return lead>0 && lead<=static_cast<std::int64_t>(kHz) && time+static_cast<unsigned __int128>(minLeadUs)*27ULL<=static_cast<unsigned __int128>(lead);
     }
     // Fallback interpolation is allowed only for a recent, coherent pair.
     static bool fallbackTrusted(std::uint64_t last,std::uint64_t next,std::uint64_t now,std::uint64_t ageTicks) noexcept {

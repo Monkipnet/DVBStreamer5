@@ -102,6 +102,8 @@ public:
     std::uint64_t observerPcrDeferredSlots() const noexcept { return observerPcrDeferredSlots_; }
     std::uint64_t observerDeferredBudget() const noexcept { return observerDeferredBudget_; }
     bool observerAdaptiveReserve() const noexcept { return observerAdaptiveReserve_; }
+    std::uint64_t observerEarlyPcrSlots() const noexcept { return observerEarlyPcrSlots_; }
+    std::uint64_t observerFreshDeadlineLoans() const noexcept { return observerFreshDeadlineLoans_; }
     std::uint64_t observerReserveBorrowed() const noexcept { return observerReserve_.borrowed(); }
     std::uint64_t observerReserveDebt() const noexcept { return observerReserve_.debt(); }
     std::uint64_t observerReservePeakDebt() const noexcept { return observerReserve_.peakDebt(); }
@@ -275,12 +277,14 @@ private:
     std::uint64_t reserveRateBlocked_=0, reserveQueueBlocked_=0,
         reserveCreditBlocked_=0, reserveDtsBlocked_=0;
     std::uint64_t reserveLimit_=0, reserveRateBypassed_=0, reservePeakEstimate_=0;
-    bool reserveVideoFits(std::uint64_t now) const noexcept;
+    bool reserveVideoFits(std::uint64_t now, std::uint64_t minLeadUs = 50000ULL) const noexcept;
     std::uint64_t observerDtsRejectedPhases_ = 0, observerFallbackAudioPackets_ = 0;
     std::uint64_t observerGuardHeadTsBytes_ = 0, observerDeadlineViolations_ = 0;
     bool observerDeadlineUnsafe_ = false, observerFallbackAnchorValid_ = false;
     std::uint64_t observerFallbackPcr_ = 0, observerFallbackSlot_ = 0;
-    bool nativeDtsFits(std::uint64_t head, std::uint64_t now) const noexcept;
+    bool nativeDtsFits(std::uint64_t head, std::uint64_t now,
+                       std::uint64_t minLeadUs = 50000ULL) const noexcept;
+    bool largeNativeBracketAhead() const noexcept;
     bool outageRecoveryFits(const Packet& packet, std::uint64_t sourceTicks,
                             std::uint64_t originalIndex) const noexcept;
     std::uint64_t observerEmptySlots_ = 0, observerRefillStart_ = 0;
@@ -369,6 +373,7 @@ private:
     std::uint64_t pcrRewriteCount_ = 0;
     std::uint64_t pcrPidCount_ = 0;
     std::uint64_t clockOnlyPcrPackets_ = 0;
+    std::uint64_t observerEarlyPcrSlots_ = 0, observerFreshDeadlineLoans_ = 0;
     std::uint64_t lastOutputReferencePcrSlot_ = 0;
     std::uint8_t lastReferencePayloadCc_ = 0;
     bool haveOutputReferencePcr_ = false;

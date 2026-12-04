@@ -24,6 +24,13 @@ inline bool vaapiStrictHrdEnabled(const std::string& streamId,
         vaapiStrictHrdForStream(streamId, selectedStreamId);
 }
 
+// V664: native MP3 low delay by default; explicit legacy selector overrides.
+inline bool mp3LowDelayEnabled(const std::string& streamId,
+                               const char* selectedStreamId) noexcept {
+    return !streamId.empty() &&
+        (!selectedStreamId || vaapiStrictHrdForStream(streamId, selectedStreamId));
+}
+
 // A 400-ms encoder CPB is smaller than the native TS mux's 500-ms
 // decode preroll. This is a *driver rate-control request*, not a hard
 // per-frame size guarantee; peak-frame telemetry must confirm efficacy.

@@ -73,7 +73,8 @@ public:
     // check its last original position, including interleaved video.
     // Unknown, incomplete or malformed lookahead fails closed.
     bool reserveFits(std::uint64_t head, std::uint64_t now,
-                     std::uint64_t bitrate) const noexcept {
+                     std::uint64_t bitrate,
+                     std::uint64_t minLeadUs = 50000ULL) const noexcept {
         if (disabled_ || entries_.empty() || head <= barrier_) return false;
         const auto& first = entries_.front();
         if (!first.safe || first.index < head) return false;
@@ -84,7 +85,7 @@ public:
             if (e.ticks != first.ticks) {
                 if (ObserverDtsReserveWindow::delta(e.ticks, first.ticks) <= 0) return false;
                 return ObserverDtsReserveWindow::fits(now, first.ticks,
-                    last - head + 1, bitrate);
+                    last - head + 1, bitrate, minLeadUs);
             }
             last = e.index;
         }

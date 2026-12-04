@@ -29,9 +29,10 @@ public:
         return recent_[1].safe(now, minUs);
     }
     bool openVideoFits(std::uint64_t now, std::uint64_t packets,
-                       std::uint64_t bitrate) const noexcept {
+                       std::uint64_t bitrate,
+                       std::uint64_t minLeadUs = 50000ULL) const noexcept {
         return tracks_[0].active &&
-            ObserverDtsReserveWindow::fits(now, tracks_[0].dtsTicks, packets, bitrate);
+            ObserverDtsReserveWindow::fits(now, tracks_[0].dtsTicks, packets, bitrate, minLeadUs);
     }
     bool packetLeadValid() const noexcept { return packetLeadValid_; }
     std::int64_t packetLeadUs() const noexcept { return packetLeadUs_; }
