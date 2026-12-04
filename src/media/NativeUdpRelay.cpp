@@ -1,3 +1,4 @@
+#include "media/CopyCbrPcrNormalizer.h"
 #include "media/NativeUdpRelay.h"
 #include "TsCcStageTrace.h"
 #include "media/InputStageDiagnostic.h"
@@ -1232,7 +1233,23 @@ void NativeUdpRelay::run() {
             // Capture the delay by value: the setup block ends before the
             // observer thread's lifetime. All other referenced objects live
             // until this thread is joined by run().
-            observedCbrWorker = std::thread([&, observerStartupBuffer] {
+            // V665: opt-in only on the selected copy SPTS observer. The
+            // delayed stream still shares the original pacer clock and FIFO.
+            const bool copyPcrNormalize = !config_.transcodedTransport &&
+                observedCbrPacer->sourcePllMode() &&
+                dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                    config_.streamId,
+                    std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS"));
+            std::unique_ptr<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer> copyNormalizer;
+            if (copyPcrNormalize) {
+                copyNormalizer = std::make_unique<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer>(observerPhysicalBps);
+                std::cerr << "NATIVE COPY CBR PCR NORMALIZE START stream_id=" << config_.streamId
+                          << " delay_datagrams=" << copyNormalizer->delayDatagrams()
+                          << " null_only=1 original_pcr_pts_dts=preserved" << std::endl;
+            }
+            observedCbrWorker = std::thread([&, observerStartupBuffer,
+                    copyNormalizer = std::move(copyNormalizer)] {
+                auto copyReportAt = std::chrono::steady_clock::now();
                 bool startupBuffered = observerStartupBuffer.count() == 0;
                 auto firstReadyAt = std::chrono::steady_clock::time_point{};
                 dvbstreamer5::media::SteadyWarningGate reanchorWarningGate;
@@ -1308,6 +1325,19 @@ void NativeUdpRelay::run() {
                         std::cerr << message.str();
                     }
                     if (!ready) continue;
+                    if (copyNormalizer) {
+                        const bool outputReady = copyNormalizer->push(cbrDatagram);
+                        const auto reportNow = std::chrono::steady_clock::now();
+                        if (reportNow-copyReportAt >= std::chrono::seconds(10)) {
+                            copyReportAt=reportNow;
+                            std::cerr << "NATIVE COPY CBR PCR NORMALIZE STATUS stream_id=" << config_.streamId
+                                      << " inserted=" << copyNormalizer->inserted()
+                                      << " skipped=" << copyNormalizer->skipped()
+                                      << " mixed_pid=" << (copyNormalizer->mixedPid()?1:0)
+                                      << " delay_datagrams=" << copyNormalizer->delayDatagrams() << std::endl;
+                        }
+                        if (!outputReady) continue;
+                    }
 
                     constexpr std::size_t kObservedCbrBytes =
                         dvbstreamer5::media::mpegts::kPacketsPerCbrDatagram *
