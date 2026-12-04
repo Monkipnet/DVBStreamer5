@@ -145,6 +145,12 @@ static void precisionFixture(bool fail,bool bad,bool wrap,bool timeline=true,boo
     if(unstable)req(clock.warmupResets()>0,"unstable window must reset");
 }
 int main() {
+    using C=CopyCbrPrecisionClock;
+    req(C::enabled("new-copy",nullptr),"V667 default precision");
+    req(!C::enabled("",nullptr),"empty stream id");
+    req(!C::enabled("new-copy",""),"explicit precision off");
+    req(C::enabled("sd","hd,sd")&&!C::enabled("new-copy","hd,sd"),"precision allowlist");
+    req(!C::enabled("d","hd,sd"),"exact selector match");
     precisionFixture(false,false,false);
     precisionFixture(false,false,true);
     precisionFixture(true,false,false);

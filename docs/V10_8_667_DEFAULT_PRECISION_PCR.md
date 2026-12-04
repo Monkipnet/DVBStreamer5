@@ -1,0 +1,9 @@
+# V10.8.667 — Qualified Precision PCR by default
+
+This release promotes V666 revision 2 (cebc02a0d78f86ad0a1684cc474ff36c55216983) to the default policy for eligible non-transcoded observer Copy CBR with source PCR and early timeline enabled. No changes to transcoding, VBR, fixed-PCR mode, shared WISI UDP pacing or PES payload.
+
+Default when DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS is unset: all eligible stream IDs. An explicitly empty value disables precision; a comma-separated exact allowlist retains the V666 operator override. DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS and DVBSTREAMER5_DISABLE_COPY_CBR_EARLY_TIMELINE_STREAM_IDS continue to gate eligibility. Remove the V666 SD-only drop-in (after backup) to exercise the new default on both HD and SD. No installer modifies existing operator overrides automatically.
+
+Eligible startup buffer request is 750 ms instead of 250 ms, with the existing cap. The existing 100 ms normalization delay is retained. Correction waits for actual timeline-active state, CRC-valid SPTS PSI, reference CC and 60 seconds of stable phase (range <=8 ms). Unqualified windows pass through. Once active, slot-derived PCR is bounded to 10 ms from the source clock. Invalid TS, gap, phase, reference changes and mixed PCR PID cause fallback; a mixed-PID latch in the normalizer also prevents precision. No automatic rearm after active failure. No changes to PTS/DTS, useful-packet order or CBR target.
+
+V666 rev.1 real SD test tripped at 10.044 ms. Revision 2 qualification is a safeguard, not a demonstrated cure for the SD timeline issue. V667 is not yet production validated. Verify HD and SD independently with WISI Monitor V3, check timeline_active, precision_active, precision_guard, precision_reason, precision_warmup_s and precision_warmup_resets, and use a fresh capture epoch after activation to assess interval residual. No TR101290/PCR accuracy or T-STD certification. 

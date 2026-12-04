@@ -8,7 +8,8 @@ namespace dvbstreamer5::media::mpegts {
 // Experimental V666: clock on released CBR slots (including inserted PCR).
 // No packet relocation, no PES edits. Conservative latched fallback; a
 // discontinuity is signalled on the next valid reference PCR (including interpolated PCR).
-// Explicit per-stream opt-in only. Does not establish T-STD conformance.
+// V667 default-on for eligible copy CBR; explicit allowlist or empty off.
+// Does not establish T-STD conformance.
 class CopyCbrPrecisionClock {
 public:
     static constexpr std::uint64_t kHz=27000000ULL, kWrap=(1ULL<<33U)*300ULL;
@@ -16,6 +17,9 @@ public:
     static constexpr std::uint64_t kWarmupTicks=60ULL*kHz;
     static constexpr std::int64_t kWarmupRange=8LL*kHz/1000LL;
     explicit CopyCbrPrecisionClock(std::uint64_t rate):rate_(rate?rate:1){}
+    static bool enabled(std::string_view id,const char* selector) noexcept {
+        return CopyCbrProgramProof::enabled(id,selector);
+    }
     bool active() const noexcept {return anchored_&&!guard_;}
     bool guarded() const noexcept {return guard_;}
     std::uint64_t rewritten() const noexcept {return rewritten_;}

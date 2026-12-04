@@ -34,7 +34,7 @@ public:
         queue_.pop_front();
         if (precisionEnabled_) {
             auto slot=firstSlot_;
-            for (auto& p:dg) precision_.process(p,slot++,timelineReady);
+            for (auto& p:dg) precision_.process(p,slot++,timelineReady && !mixed_);
         }
         firstSlot_+=kPacketsPerCbrDatagram;
         return true;

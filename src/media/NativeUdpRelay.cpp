@@ -1221,9 +1221,9 @@ void NativeUdpRelay::run() {
             const bool precisionRequested = copyEarlyTimeline &&
                 dvbstreamer5::media::mpegts::CopyCbrProgramProof::enabled(
                     config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS")) &&
-                dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                dvbstreamer5::media::mpegts::CopyCbrPrecisionClock::enabled(
                     config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS"));
-            // V666 adaptive qualification: opt-in only; give PCR brackets time
+            // V667: default-on qualified copy clock; give PCR brackets time
             // to arrive, without changing the legacy copy or transcoded delay.
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
