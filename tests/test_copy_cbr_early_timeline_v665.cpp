@@ -41,7 +41,7 @@ static void simulate(std::uint64_t rate,std::uint64_t useful,std::uint64_t perio
         while(true){
             // Variable input payload bitrate, 40ms grouped arrivals and
             // occasional additional 60ms of network delay, FIFO preserved.
-            const auto arrival=std::max(lastArrival,((logical/40000000ULL)+1)*40000000ULL+
+            const auto arrival=std::max<std::uint64_t>(lastArrival,((logical/40000000ULL)+1)*40000000ULL+
                 ((logical/40000000ULL)%7==0?60000000ULL:0ULL));
             if(arrival>wall)break;
             const bool hasPcr=logical>=nextPcr;
