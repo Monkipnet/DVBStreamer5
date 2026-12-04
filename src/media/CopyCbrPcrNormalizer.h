@@ -1,12 +1,13 @@
 #pragma once
 
-// V665: opt-in, non-transcoded observer CBR only. Delay a bounded number
+// V665: default-on for proven single-program, non-transcoded observer CBR. Delay a bounded number
 // of already-paced datagrams to inspect *actual* consecutive output PCR
 // positions. Replace NULL slots only; never move or rewrite source packets.
 // Interpolation preserves the original clock domain, not a claim of TR101290
 // PCR accuracy (original endpoints can themselves be inaccurate).
 #include "media/CbrTsPacer.h"
 #include "media/CbrOutputPcrSmoothingPolicy.h"
+#include "media/CopyCbrProgramProof.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -18,8 +19,8 @@ class CopyCbrPcrNormalizer {
 public:
     static constexpr std::uint64_t kHz=27000000ULL, kWrap=(1ULL<<33U)*300ULL;
     static constexpr std::uint64_t kSlotBits=1504ULL, kDelayMs=100ULL;
-    explicit CopyCbrPcrNormalizer(std::uint64_t bitrate)
-        : bitrate_(std::clamp<std::uint64_t>(bitrate,100000ULL,200000000ULL)),
+    explicit CopyCbrPcrNormalizer(std::uint64_t bitrate, bool requireProgramProof = true)
+        : requireProgramProof_(requireProgramProof), bitrate_(std::clamp<std::uint64_t>(bitrate,100000ULL,200000000ULL)),
           delayDatagrams_((bitrate_*kDelayMs+10528000ULL-1)/10528000ULL) {}
 
     // After initial fill, exactly one datagram out for every datagram in.
@@ -35,6 +36,7 @@ public:
     std::uint64_t inserted() const noexcept { return inserted_; }
     std::uint64_t skipped() const noexcept { return skipped_; }
     bool mixedPid() const noexcept { return mixed_; }
+    bool programConfirmed() const noexcept { return proof_.confirmed(); }
     std::uint64_t delayDatagrams() const noexcept { return delayDatagrams_; }
 
 private:
@@ -59,6 +61,13 @@ private:
     void resetBracket() noexcept { haveAnchor_=false; haveCc_=false; }
     void observe(const Packet& p,std::uint64_t slot) {
         if (mixed_) return;
+        if (requireProgramProof_) {
+            if (proof_.observe(p,slot,bitrate_)) {
+                resetBracket();
+                refPid_=kNull;
+            }
+            if (!proof_.confirmed()) return;
+        }
         if (p[0]!=0x47 || (p[1]&0x80U)) { resetBracket(); return; }
         const auto id=pid(p);
         if (id==kNull) return;
@@ -68,6 +77,9 @@ private:
         const bool disc=adaptation && p[4]>0 && (p[5]&0x80U);
         std::uint64_t ticks=0;
         const bool hasPcr=read(p,ticks);
+        if (hasPcr && requireProgramProof_ && !proof_.matches(id)) {
+            mixed_=true; resetBracket(); return;
+        }
         if (hasPcr && refPid_==kNull) refPid_=id;
         if (hasPcr && id!=refPid_) { mixed_=true; resetBracket(); return; }
         if (id!=refPid_) return;
@@ -135,6 +147,8 @@ private:
             ++inserted_;
         }
     }
+    const bool requireProgramProof_;
+    CopyCbrProgramProof proof_;
     const std::uint64_t bitrate_,delayDatagrams_;
     std::deque<CbrDatagram> queue_;
     std::uint64_t firstSlot_=0,nextSlot_=0,inserted_=0,skipped_=0;

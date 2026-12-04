@@ -14,7 +14,7 @@ static std::uint64_t read(const Packet& p) {
     return b*300ULL+(((p[10]&1U)<<8U)|p[11]);
 }
 static void fixture(bool freeSlots,bool reset,bool mixed) {
-    N n(rate);
+    N n(rate,false); // isolated interpolation tests; production requires PSI proof
     std::vector<Packet> input,output;
     unsigned cc=0;
     const auto start=N::kWrap-300000ULL;
@@ -63,7 +63,52 @@ static void fixture(bool freeSlots,bool reset,bool mixed) {
     if(reset) req(additions==5,"resume after explicit discontinuity");
     if(mixed) req(n.mixedPid(),"mixed PID guard");
 }
+static Packet psi(std::uint16_t id,std::vector<std::uint8_t> s,bool bad=false){
+    auto p=nullp();p[1]=0x40|((id>>8)&31U);p[2]=id&255U;p[3]=0x10;p[4]=0;
+    auto c=CopyCbrProgramProof::crc(s.data(),s.size());
+    if(bad)c^=1U;
+    for(int i=3;i>=0;--i)s.push_back(static_cast<std::uint8_t>(c>>(8*i)));
+    std::copy(s.begin(),s.end(),p.begin()+5);return p;
+}
+static Packet pat(bool multi=false,bool bad=false){
+    std::vector<std::uint8_t> s={0,0xb0,static_cast<std::uint8_t>(multi?17:13),0,1,0xc1,0,0,0,1,0xe1,0};
+    if(multi)s.insert(s.end(),{0,2,0xe1,1});
+    return psi(0,s,bad);
+}
+static Packet pmt(){
+    return psi(256,{2,0xb0,18,0,1,0xc1,0,0,0xe1,2,0xf0,0,0x1b,0xe1,2,0xf0,0});
+}
+static void defaultFixture(bool multi,bool bad,bool hd){
+    N n(rate);unsigned cc=0;
+    const unsigned step=hd?50U:100U;
+    for(unsigned s=0;s<1050;s+=7){
+        CbrDatagram dg;
+        for(unsigned j=0;j<7;++j){
+            const auto i=s+j;
+            auto p=nullp();
+            if(i==0)p=pat(multi,bad);
+            else if(i==1)p=pmt();
+            else if(i>=10&&(i-10)%step==0){
+                CbrOutputPcrSmoothingPolicy::makeClockOnly(p,258,cc,std::uint64_t(i)*1504ULL*N::kHz/rate);
+                p[3]=0x30|(cc++&15U);p[4]=7;
+            }else if(i%5!=0){p[0]=0x47;p[1]=1;p[2]=2;p[3]=0x10|(cc++&15U);}
+            dg[j]=p;
+        }
+        n.push(dg);
+    }
+    req(n.programConfirmed()==(!multi&&!bad),"PAT/PMT confirmation");
+    if(multi||bad||hd)req(n.inserted()==0,"no unproven or short-bracket insertions");
+    else req(n.inserted()==10 && n.skipped()==0,"default SD interpolation");
+}
 int main() {
+    using P=CopyCbrProgramProof;
+    req(P::enabled("new-tile",nullptr),"default on");
+    req(!P::enabled("new-tile",""),"explicit off");
+    req(P::enabled("sd","hd,sd")&&!P::enabled("new","hd,sd"),"legacy allowlist");
+    defaultFixture(false,false,false);
+    defaultFixture(false,false,true);
+    defaultFixture(true,false,false);
+    defaultFixture(false,true,false);
     fixture(true,false,false);fixture(false,false,false);
     fixture(true,true,false);fixture(true,false,true);
     std::cout<<"V665 copy CBR PCR: fixed delay, wrap, original packets, CC, NULL and discontinuity: PASS\n";
