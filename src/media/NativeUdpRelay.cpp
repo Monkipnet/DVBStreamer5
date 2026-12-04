@@ -1188,11 +1188,19 @@ void NativeUdpRelay::run() {
                 // an HLS/VAAPI transcode even while TCP delivers full rate.
                 // The +799 marker selects the existing source-PCR timeline
                 // mode; it is decoded internally and does not change CBR bps.
+            const auto observerEncodedBps = config_.targetBitrate % 1000ULL == 0ULL
+                ? config_.targetBitrate + 799ULL : config_.targetBitrate;
+            // V665 cold-start fix, enabled by default for copy source-PCR
+            // observers. A per-stream exclusion permits a controlled A/B.
+            const bool copyEarlyTimeline = !config_.transcodedTransport &&
+                dvbstreamer5::media::mpegts::CbrTsPacer::sourcePllEncodedTargetBitrate(observerEncodedBps) &&
+                observerEncodedBps % 1000ULL != 809ULL &&
+                !dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                    config_.streamId,
+                    std::getenv("DVBSTREAMER5_DISABLE_COPY_CBR_EARLY_TIMELINE_STREAM_IDS"));
             observedCbrPacer =
                 std::make_unique<dvbstreamer5::media::mpegts::CbrTsPacer>(
-                    config_.targetBitrate % 1000ULL == 0ULL
-                        ? config_.targetBitrate + 799ULL
-                        : config_.targetBitrate,
+                    observerEncodedBps,
                     // V651: the already-buffered transcoder also needs
                     // PCR-bracket scheduling, not the VBR average-rate loop.
                     // WISI/fixed-PCR exclusions remain in CbrTsPacer.
@@ -1208,16 +1216,17 @@ void NativeUdpRelay::run() {
                             std::getenv("DVBSTREAMER5_OBSERVER_NATIVE_DTS_GUARD_STREAM_IDS")),
                     !dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
                         config_.streamId,
-                        std::getenv("DVBSTREAMER5_DISABLE_OBSERVER_ADAPTIVE_RESERVE_STREAM_IDS")));
+                        std::getenv("DVBSTREAMER5_DISABLE_OBSERVER_ADAPTIVE_RESERVE_STREAM_IDS")),
+                    copyEarlyTimeline);
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
-            // audio bursts. Honour the existing per-tile CBR buffer control
-            // for *transcoded* media only. Cap its size to 70% of the same
-            // 8 MiB pacer queue, leaving room for live input jitter.
+            // audio bursts. Honour the existing transcoded per-tile buffer,
+            // or the bounded 250-ms copy cold-start reservoir. Cap to 70%
+            // of the 8 MiB pacer queue, leaving room for live input jitter.
             const auto requestedObserverBufferMs = config_.transcodedTransport
                 ? dvbstreamer5::media::mpegts::CbrTsPacer::startupBufferMilliseconds(
                     config_.targetBitrate)
-                : 0ULL;
+                : (copyEarlyTimeline ? 250ULL : 0ULL);
             const auto observerPhysicalBps =
                 dvbstreamer5::media::mpegts::CbrTsPacer::decodeTargetBitrate(
                     config_.targetBitrate);
@@ -1364,6 +1373,7 @@ void NativeUdpRelay::run() {
                       << " pcr_smoothing=" << (observedCbrPacer->observerPcrSmoothingRequested() ? 1 : 0)
                       << " deadline_scheduler=" << (observedCbrPacer->observerDeadlineScheduling() ? 1 : 0)
                       << " native_dts_guard=" << (observedCbrPacer->observerNativeDtsGuard() ? 1 : 0)
+                      << " copy_early_timeline=" << (observedCbrPacer->copyEarlyTimeline() ? 1 : 0)
                       << std::endl;
         } catch (const std::exception& exception) {
             {

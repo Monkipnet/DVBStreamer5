@@ -37,7 +37,8 @@ public:
                         bool observerPcrSmoothing = false,
                         bool observerDeadlineScheduling = false,
                         bool observerNativeDtsGuard = false,
-                        bool observerAdaptiveReserve = true);
+                        bool observerAdaptiveReserve = true,
+                        bool copyEarlyTimeline = false);
 
     bool canEnqueue(const Packet& packet) const noexcept;
     bool enqueue(const Packet& packet);
@@ -81,6 +82,7 @@ public:
     bool sourceTimelinePacing() const noexcept { return sourceTimelinePacing_; }
     bool outputPcrSmoothing() const noexcept { return outputPcrSmoothing_; }
     bool observerTimelineActive() const noexcept { return observerTimelineActive_; }
+    bool copyEarlyTimeline() const noexcept { return copyEarlyTimeline_; }
     bool observerPcrSmoothingRequested() const noexcept { return observerPcrSmoothing_; }
     bool observerPcrSmoothingActive() const noexcept { return observerPcrClock_.active(); }
     bool observerPcrGuardTripped() const noexcept { return observerPcrClock_.guardTripped(); }
@@ -269,6 +271,7 @@ private:
     const bool outputPcrSmoothing_;
     // V650: observer-only adaptive PCR lookahead, initially legacy rate pacing.
     const bool adaptiveObserverTimeline_;
+    const bool copyEarlyTimeline_;
     const bool observerPcrSmoothing_;
     const bool observerDeadlineScheduling_;
     const bool observerNativeDtsGuard_;

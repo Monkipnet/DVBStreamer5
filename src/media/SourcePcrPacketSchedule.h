@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <deque>
 
 namespace dvbstreamer5::media::mpegts {
@@ -52,6 +53,28 @@ public:
 
     bool hasLookahead(std::uint64_t index) const noexcept {
         return ready() && anchors_.size() > 1 && anchors_.back().index > index;
+    }
+
+    // Startup proof: at least two valid forward PCR intervals with a
+    // bounded continuous span ahead of the next packet. Never infer this
+    // from the half-second averaged useful bitrate estimator.
+    bool hasContinuousLookahead(std::uint64_t index, std::uint64_t minTicks) const noexcept {
+        if (!ready() || anchors_.size() < 3) return false;
+        for (std::size_t i = 0; i + 2 < anchors_.size(); ++i) {
+            const auto& left = anchors_[i];
+            if (anchors_[i+1].index <= index) continue;
+            unsigned intervals = 0;
+            for (std::size_t j = i+1; j < anchors_.size() && intervals < 64; ++j) {
+                const auto& a = anchors_[j];
+                const auto& prev = anchors_[j-1];
+                if (a.boundary || a.ticks <= prev.ticks ||
+                    a.ticks - prev.ticks > kHz / 10ULL) return false;
+                ++intervals;
+                if (intervals >= 2 && a.ticks-left.ticks >= minTicks) return true;
+            }
+            return false;
+        }
+        return false;
     }
 
     void discardBefore(std::uint64_t index) noexcept {

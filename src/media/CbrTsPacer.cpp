@@ -30,13 +30,14 @@ CbrTsPacer::CbrTsPacer(std::uint64_t targetBitrate, bool sourceTimelinePacing,
                        bool smoothOutputPcr, bool adaptiveObserverTimeline,
                        bool observerPcrSmoothing, bool observerDeadlineScheduling,
                        bool observerNativeDtsGuard,
-                       bool observerAdaptiveReserve)
+                       bool observerAdaptiveReserve, bool copyEarlyTimeline)
     : sourcePllMode_(sourcePllEncodedTargetBitrate(targetBitrate)),
       sourceTimelinePacing_(sourceTimelinePacing && sourcePllMode_ &&
           startupBufferMilliseconds(targetBitrate) != 0),
       outputPcrSmoothing_(smoothOutputPcr && sourceTimelinePacing_),
       adaptiveObserverTimeline_(adaptiveObserverTimeline && sourcePllMode_ &&
           !sourceTimelinePacing_ && targetBitrate % 1000ULL != 809ULL),
+      copyEarlyTimeline_(copyEarlyTimeline && adaptiveObserverTimeline_ && !observerPcrSmoothing),
       observerPcrSmoothing_(observerPcrSmoothing && adaptiveObserverTimeline_ &&
           !outputPcrSmoothing_),
       observerDeadlineScheduling_(observerDeadlineScheduling && observerPcrSmoothing_),
@@ -93,14 +94,17 @@ bool CbrTsPacer::emitDatagram(
 
     updateUsefulPace(now);
 
-    // Do not add a startup delay to healthy observers. If the legacy averaged
-    // useful rate accumulates half a second of media, use the real PCR bracket
-    // of the oldest queued packet instead. Anchor exactly once at the current
-    // output slot; keep the fixed physical clock and all packet bytes intact.
-    if (adaptiveObserverTimeline_ && !observerTimelineActive_ &&
-        sourcePayloadBitrate_ > 0 && bufferedMediaMilliseconds() >= 500ULL &&
-        sourceSchedule_.hasLookahead(emittedUsefulPackets_)) {
-        observerTimelineActive_ = true;
+    // Copy observer cold-start: activate on a continuous queued PCR
+    // bracket before the averaged-rate loop can accumulate half a second
+    // of phase error. A short worker startup reservoir provides lookahead;
+    // no-PCR/malformed sources retain the original 500-ms fallback.
+    // Transcoded observers retain their original activation condition.
+    if (adaptiveObserverTimeline_ && !observerTimelineActive_) {
+        const bool early = copyEarlyTimeline_ &&
+            sourceSchedule_.hasContinuousLookahead(emittedUsefulPackets_, 80ULL * 27000ULL);
+        const bool legacy = sourcePayloadBitrate_ > 0 && bufferedMediaMilliseconds() >= 500ULL &&
+            sourceSchedule_.hasLookahead(emittedUsefulPackets_);
+        if (early || legacy) observerTimelineActive_ = true;
     }
 
     std::uint64_t pace = usefulPaceBitrate_;

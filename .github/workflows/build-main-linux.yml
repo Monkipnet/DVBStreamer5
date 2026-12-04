@@ -66,6 +66,10 @@ jobs:
         run: |
           c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
           /tmp/async-hls-v649
+      - name: V665 copy CBR early timeline cold-start regression
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_early_timeline_v665.cpp src/media/CbrTsPacer.cpp -o /tmp/copy-cbr-early-v665
+          /tmp/copy-cbr-early-v665
       - name: V665 copy CBR PCR NULL-slot interpolation
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_pcr_v665.cpp -o /tmp/copy-cbr-pcr-v665
