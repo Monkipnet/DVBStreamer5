@@ -1252,10 +1252,13 @@ void NativeUdpRelay::run() {
                     std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS"));
             std::unique_ptr<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer> copyNormalizer;
             if (copyPcrNormalize) {
-                copyNormalizer = std::make_unique<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer>(observerPhysicalBps);
+                copyNormalizer = std::make_unique<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer>(observerPhysicalBps, true,
+                    dvbstreamer5::media::mpegts::ObserverPcrClock::selected(config_.streamId,
+                        std::getenv("DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS")));
                 std::cerr << "NATIVE COPY CBR PCR NORMALIZE START stream_id=" << config_.streamId
                           << " delay_datagrams=" << copyNormalizer->delayDatagrams()
-                          << " null_only=1 program_proof=pat_pmt original_pcr_pts_dts=preserved" << std::endl;
+                          << " null_only=1 program_proof=pat_pmt precision=" << copyNormalizer->precisionEnabled()
+                          << " original_pts_dts=preserved" << std::endl;
             }
             observedCbrWorker = std::thread([&, observerStartupBuffer,
                     copyNormalizer = std::move(copyNormalizer)] {
@@ -1345,7 +1348,13 @@ void NativeUdpRelay::run() {
                                       << " skipped=" << copyNormalizer->skipped()
                                       << " spts_confirmed=" << (copyNormalizer->programConfirmed()?1:0)
                                       << " mixed_pid=" << (copyNormalizer->mixedPid()?1:0)
-                                      << " delay_datagrams=" << copyNormalizer->delayDatagrams() << std::endl;
+                                      << " delay_datagrams=" << copyNormalizer->delayDatagrams()
+                                      << " precision=" << copyNormalizer->precisionEnabled()
+                                      << " precision_active=" << copyNormalizer->precision().active()
+                                      << " precision_guard=" << copyNormalizer->precision().guarded()
+                                      << " precision_rewritten=" << copyNormalizer->precision().rewritten()
+                                      << " precision_max_phase_us=" << copyNormalizer->precision().maxPhaseTicks()/27ULL
+                                      << " precision_fallback_signals=" << copyNormalizer->precision().fallbackSignals() << std::endl;
                         }
                         if (!outputReady) continue;
                     }

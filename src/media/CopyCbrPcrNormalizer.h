@@ -8,6 +8,7 @@
 #include "media/CbrTsPacer.h"
 #include "media/CbrOutputPcrSmoothingPolicy.h"
 #include "media/CopyCbrProgramProof.h"
+#include "media/CopyCbrPrecisionClock.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -19,9 +20,10 @@ class CopyCbrPcrNormalizer {
 public:
     static constexpr std::uint64_t kHz=27000000ULL, kWrap=(1ULL<<33U)*300ULL;
     static constexpr std::uint64_t kSlotBits=1504ULL, kDelayMs=100ULL;
-    explicit CopyCbrPcrNormalizer(std::uint64_t bitrate, bool requireProgramProof = true)
+    explicit CopyCbrPcrNormalizer(std::uint64_t bitrate, bool requireProgramProof = true, bool precision = false)
         : requireProgramProof_(requireProgramProof), bitrate_(std::clamp<std::uint64_t>(bitrate,100000ULL,200000000ULL)),
-          delayDatagrams_((bitrate_*kDelayMs+10528000ULL-1)/10528000ULL) {}
+          delayDatagrams_((bitrate_*kDelayMs+10528000ULL-1)/10528000ULL),
+          precisionEnabled_(precision && requireProgramProof), precision_(bitrate_) {}
 
     // After initial fill, exactly one datagram out for every datagram in.
     bool push(CbrDatagram& dg) {
@@ -30,9 +32,15 @@ public:
         if (queue_.size()<=delayDatagrams_) return false;
         dg=queue_.front();
         queue_.pop_front();
+        if (precisionEnabled_) {
+            auto slot=firstSlot_;
+            for (auto& p:dg) precision_.process(p,slot++);
+        }
         firstSlot_+=kPacketsPerCbrDatagram;
         return true;
     }
+    bool precisionEnabled() const noexcept { return precisionEnabled_; }
+    const CopyCbrPrecisionClock& precision() const noexcept { return precision_; }
     std::uint64_t inserted() const noexcept { return inserted_; }
     std::uint64_t skipped() const noexcept { return skipped_; }
     bool mixedPid() const noexcept { return mixed_; }
@@ -150,6 +158,8 @@ private:
     const bool requireProgramProof_;
     CopyCbrProgramProof proof_;
     const std::uint64_t bitrate_,delayDatagrams_;
+    const bool precisionEnabled_;
+    CopyCbrPrecisionClock precision_;
     std::deque<CbrDatagram> queue_;
     std::uint64_t firstSlot_=0,nextSlot_=0,inserted_=0,skipped_=0;
     std::uint16_t refPid_=kNull;

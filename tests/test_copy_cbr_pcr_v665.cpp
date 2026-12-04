@@ -100,7 +100,42 @@ static void defaultFixture(bool multi,bool bad,bool hd){
     if(multi||bad||hd)req(n.inserted()==0,"no unproven or short-bracket insertions");
     else req(n.inserted()==10 && n.skipped()==0,"default SD interpolation");
 }
+static void precisionFixture(bool fail,bool bad,bool wrap) {
+    CopyCbrPrecisionClock clock(rate);
+    auto a=pat(false,bad),b=pmt();
+    clock.process(a,0);clock.process(b,1);
+    const auto start=wrap?N::kWrap-100000ULL:10000000ULL;
+    unsigned cc=0;
+    for(unsigned slot=2;slot<402;++slot){
+        auto p=nullp();
+        const bool anchor=(slot-2)%50==0;
+        const auto ideal=(start+std::uint64_t(slot-2)*1504ULL*N::kHz/rate)%N::kWrap;
+        if(anchor){
+            const auto offset=slot==2?0ULL:(fail&&slot>=152?400000ULL:54000ULL);
+            CbrOutputPcrSmoothingPolicy::makeClockOnly(p,258,cc,(ideal+offset)%N::kWrap);
+            p[3]=0x30|(cc++&15U);p[4]=7;
+        }
+        const auto original=p;
+        clock.process(p,slot);
+        if(!anchor||bad) req(p==original,"precision must pass unrelated packets or unproven PSI");
+        else{
+            for(unsigned i=0;i<188;++i)if(i<5||i>=12)req(p[i]==original[i],"precision altered non-PCR bytes");
+            if(!fail||slot<152)req(read(p)==ideal,"precision slot clock including wrap");
+            else{
+                req(read(p)==read(original),"guard must retain source clock");
+                req(bool(p[5]&0x80U)==(slot==152),"one fallback discontinuity");
+            }
+        }
+    }
+    req(clock.guarded()==(fail&&!bad),"precision guard state");
+    req(clock.fallbackSignals()==(fail&&!bad?1U:0U),"precision fallback counter");
+    req(bad?clock.rewritten()==0:clock.rewritten()>0,"precision rewrite counter");
+}
 int main() {
+    precisionFixture(false,false,false);
+    precisionFixture(false,false,true);
+    precisionFixture(true,false,false);
+    precisionFixture(false,true,false);
     using P=CopyCbrProgramProof;
     req(P::enabled("new-tile",nullptr),"default on");
     req(!P::enabled("new-tile",""),"explicit off");
