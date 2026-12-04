@@ -26,7 +26,7 @@ public:
           precisionEnabled_(precision && requireProgramProof), precision_(bitrate_) {}
 
     // After initial fill, exactly one datagram out for every datagram in.
-    bool push(CbrDatagram& dg) {
+    bool push(CbrDatagram& dg, bool timelineReady = false) {
         queue_.push_back(dg);
         for (const auto& p:dg) observe(p,nextSlot_++);
         if (queue_.size()<=delayDatagrams_) return false;
@@ -34,7 +34,7 @@ public:
         queue_.pop_front();
         if (precisionEnabled_) {
             auto slot=firstSlot_;
-            for (auto& p:dg) precision_.process(p,slot++);
+            for (auto& p:dg) precision_.process(p,slot++,timelineReady);
         }
         firstSlot_+=kPacketsPerCbrDatagram;
         return true;

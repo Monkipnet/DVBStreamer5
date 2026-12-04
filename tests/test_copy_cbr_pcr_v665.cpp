@@ -100,42 +100,57 @@ static void defaultFixture(bool multi,bool bad,bool hd){
     if(multi||bad||hd)req(n.inserted()==0,"no unproven or short-bracket insertions");
     else req(n.inserted()==10 && n.skipped()==0,"default SD interpolation");
 }
-static void precisionFixture(bool fail,bool bad,bool wrap) {
+static void precisionFixture(bool fail,bool bad,bool wrap,bool timeline=true,bool unstable=false) {
     CopyCbrPrecisionClock clock(rate);
-    auto a=pat(false,bad),b=pmt();
-    clock.process(a,0);clock.process(b,1);
     const auto start=wrap?N::kWrap-100000ULL:10000000ULL;
-    unsigned cc=0;
-    for(unsigned slot=2;slot<402;++slot){
+    unsigned cc=0,signals=0;
+    bool engaged=false;
+    std::uint64_t lastTicks=0,lastSlot=0;
+    for(unsigned slot=0;slot<210000;++slot){
         auto p=nullp();
-        const bool anchor=(slot-2)%50==0;
-        const auto ideal=(start+std::uint64_t(slot-2)*1504ULL*N::kHz/rate)%N::kWrap;
-        if(anchor){
-            const auto offset=slot==2?0ULL:(fail&&slot>=152?400000ULL:54000ULL);
+        const bool anchor=slot>=2&&(slot-2)%50==0;
+        const auto nominal=std::uint64_t(slot)*1504ULL*N::kHz/rate;
+        const auto ideal=(start+nominal)%N::kWrap;
+        if(slot%300==0)p=pat(false,bad);
+        else if(slot%300==1)p=pmt();
+        else if(anchor){
+            const auto offset=unstable?nominal/2000ULL:
+                (fail&&nominal>65ULL*N::kHz?400000ULL:((slot/50)%2?54000ULL:0ULL));
             CbrOutputPcrSmoothingPolicy::makeClockOnly(p,258,cc,(ideal+offset)%N::kWrap);
             p[3]=0x30|(cc++&15U);p[4]=7;
         }
         const auto original=p;
-        clock.process(p,slot);
-        if(!anchor||bad) req(p==original,"precision must pass unrelated packets or unproven PSI");
-        else{
-            for(unsigned i=0;i<188;++i)if(i<5||i>=12)req(p[i]==original[i],"precision altered non-PCR bytes");
-            if(!fail||slot<152)req(read(p)==ideal,"precision slot clock including wrap");
-            else{
-                req(read(p)==read(original),"guard must retain source clock");
-                req(bool(p[5]&0x80U)==(slot==152),"one fallback discontinuity");
-            }
+        clock.process(p,slot,timeline);
+        if(!anchor||bad||!timeline||unstable||nominal<60ULL*N::kHz)
+            req(p==original,"precision changed unqualified packet");
+        if(anchor&&clock.active()){
+            for(unsigned k=0;k<188;++k)if(k<5||k>=12)req(p[k]==original[k],"non-PCR bytes");
+            if(engaged){
+                const auto actual=(read(p)+N::kWrap-lastTicks)%N::kWrap;
+                const auto wanted=std::uint64_t(slot-lastSlot)*1504ULL*N::kHz/rate;
+                req(actual>=wanted&&actual<=wanted+1,"absolute slot clock");
+            }else req(p==original,"engagement must be phase continuous");
+            engaged=true;lastTicks=read(p);lastSlot=slot;
+        }
+        if(anchor&&clock.guarded()){
+            req(read(p)==read(original),"fallback source clock");
+            if(p[5]&0x80U)++signals;
         }
     }
-    req(clock.guarded()==(fail&&!bad),"precision guard state");
-    req(clock.fallbackSignals()==(fail&&!bad?1U:0U),"precision fallback counter");
-    req(bad?clock.rewritten()==0:clock.rewritten()>0,"precision rewrite counter");
+    const bool qualified=!bad&&timeline&&!unstable;
+    req(engaged==qualified,"qualification");
+    req(clock.guarded()==(fail&&qualified),"precision guard");
+    req(signals==(fail&&qualified?1U:0U),"fallback discontinuity");
+    req(qualified?clock.rewritten()>0:clock.rewritten()==0,"rewrite counter");
+    if(unstable)req(clock.warmupResets()>0,"unstable window must reset");
 }
 int main() {
     precisionFixture(false,false,false);
     precisionFixture(false,false,true);
     precisionFixture(true,false,false);
     precisionFixture(false,true,false);
+    precisionFixture(false,false,false,false);
+    precisionFixture(false,false,false,true,true);
     using P=CopyCbrProgramProof;
     req(P::enabled("new-tile",nullptr),"default on");
     req(!P::enabled("new-tile",""),"explicit off");

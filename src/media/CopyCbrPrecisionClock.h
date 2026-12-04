@@ -1,24 +1,31 @@
 #pragma once
 #include "media/CopyCbrProgramProof.h"
 #include <cstdint>
+#include <algorithm>
 
 namespace dvbstreamer5::media::mpegts {
 
 // Experimental V666: clock on released CBR slots (including inserted PCR).
 // No packet relocation, no PES edits. Conservative latched fallback; a
-// discontinuity is signalled on the next valid original reference PCR.
+// discontinuity is signalled on the next valid reference PCR (including interpolated PCR).
 // Explicit per-stream opt-in only. Does not establish T-STD conformance.
 class CopyCbrPrecisionClock {
 public:
     static constexpr std::uint64_t kHz=27000000ULL, kWrap=(1ULL<<33U)*300ULL;
     static constexpr std::uint64_t kPhaseLimit=kHz/100ULL; // 10 ms
-    explicit CopyCbrPrecisionClock(std::uint64_t rate):rate_(rate){}
+    static constexpr std::uint64_t kWarmupTicks=60ULL*kHz;
+    static constexpr std::int64_t kWarmupRange=8LL*kHz/1000LL;
+    explicit CopyCbrPrecisionClock(std::uint64_t rate):rate_(rate?rate:1){}
     bool active() const noexcept {return anchored_&&!guard_;}
     bool guarded() const noexcept {return guard_;}
     std::uint64_t rewritten() const noexcept {return rewritten_;}
     std::uint64_t maxPhaseTicks() const noexcept {return maxPhase_;}
     std::uint64_t fallbackSignals() const noexcept {return signals_;}
-    void process(Packet& p,std::uint64_t slot) noexcept {
+    std::uint64_t warmupSeconds() const noexcept {return qualifying_?elapsed(lastSlot_-anchorSlot_)/kHz:0;}
+    std::uint64_t warmupRangeUs() const noexcept {return static_cast<std::uint64_t>(maxResidual_-minResidual_)/27ULL;}
+    std::uint64_t warmupResets() const noexcept {return warmupResets_;}
+    const char* reason() const noexcept {return reason_;}
+    void process(Packet& p,std::uint64_t slot,bool timelineReady) noexcept {
         const auto id=static_cast<std::uint16_t>(((p[1]&31U)<<8U)|p[2]);
         const bool adaptation=(p[3]&0x20U)!=0;
         const bool payload=(p[3]&0x10U)!=0;
@@ -29,35 +36,53 @@ public:
         const bool pcr=valid&&read(p,source);
         if(!guard_){
             const bool changed=proof_.observe(p,slot,rate_);
-            if(anchored_ && (changed || !proof_.confirmed() || !valid ||
-                (id!=0x1fff && (p[3]&0xc0U)) ||
-                (pcr && id!=ref_) || slot<lastSlot_ ||
-                elapsed(slot-lastSlot_)>kHz*60ULL/1000ULL)) trip();
-            if(!guard_ && proof_.confirmed() && proof_.matches(id) && valid){
-                if(disc || (adaptation && p[4]>0 && (p[5]&0x10U) && !pcr)){
-                    if(anchored_) trip();
-                    else haveCc_=false;
-                }
+            const bool tracking=anchored_||qualifying_;
+            if(!timelineReady) invalidate("waiting_timeline");
+            else if(!valid || (id!=0x1fff && (p[3]&0xc0U))) invalidate("invalid_ts");
+            else if(tracking && (changed || !proof_.confirmed())) invalidate("program_change");
+            else if(tracking && pcr && id!=ref_) invalidate("mixed_pcr_pid");
+            else if(tracking && (slot<lastSlot_ || elapsed(slot-lastSlot_)>kHz*60ULL/1000ULL))
+                invalidate("pcr_gap");
+            if(!guard_ && timelineReady && proof_.confirmed() && proof_.matches(id) &&
+                valid && !(p[3]&0xc0U)){
+                if(disc || (adaptation && p[4]>0 && (p[5]&0x10U) && !pcr))
+                    invalidate("source_discontinuity");
                 const auto cc=static_cast<std::uint8_t>(p[3]&15U);
-                if(!guard_ && haveCc_ && cc!=static_cast<std::uint8_t>((cc_+(payload?1U:0U))&15U)){
-                    if(anchored_) trip();
-                    else haveCc_=false;
-                }
+                if(!guard_ && haveCc_ && cc!=static_cast<std::uint8_t>((cc_+(payload?1U:0U))&15U))
+                    invalidate("reference_cc");
                 if(payload){cc_=cc;haveCc_=true;}
-                if(!guard_ && pcr && haveCc_){
-                    if(!anchored_){
-                        anchored_=true;ref_=id;anchorSlot_=lastSlot_=slot;
-                        anchorTicks_=lastSource_=source;
-                    }else{
+                if(!guard_ && pcr && haveCc_ && !disc){
+                    if(!anchored_ && !qualifying_) begin(slot,source,id);
+                    else{
                         const auto step=(source+kWrap-lastSource_)%kWrap;
                         const auto candidate=(anchorTicks_+elapsed(slot-anchorSlot_)%kWrap)%kWrap;
                         const auto forward=(candidate+kWrap-source)%kWrap;
-                        const auto phase=forward<kWrap/2?forward:kWrap-forward;
-                        if(phase>maxPhase_)maxPhase_=phase;
-                        if(!step || step>kHz*60ULL/1000ULL || slot<=lastSlot_ || phase>kPhaseLimit)trip();
-                        else{
+                        const auto residual=forward<kWrap/2?static_cast<std::int64_t>(forward):
+                            -static_cast<std::int64_t>(kWrap-forward);
+                        const auto phase=static_cast<std::uint64_t>(residual<0?-residual:residual);
+                        if(!step || step>kHz*60ULL/1000ULL || slot<=lastSlot_)
+                            invalidate("source_step");
+                        else if(qualifying_){
+                            minResidual_=(std::min)(minResidual_,residual);
+                            maxResidual_=(std::max)(maxResidual_,residual);
                             lastSource_=source;lastSlot_=slot;
-                            if(candidate!=source){write(p,candidate);++rewritten_;}
+                            if(maxResidual_-minResidual_>kWarmupRange){
+                                ++warmupResets_;begin(slot,source,id);
+                                reason_="warmup_phase_range";
+                            }else if(elapsed(slot-anchorSlot_)>=kWarmupTicks){
+                                // Re-anchor ONCE to an untouched PCR after a stable window.
+                                // No discontinuity or clock step at engagement.
+                                qualifying_=false;anchored_=true;
+                                anchorTicks_=source;anchorSlot_=slot;
+                                reason_="active";
+                            }
+                        }else{
+                            if(phase>maxPhase_)maxPhase_=phase;
+                            if(phase>kPhaseLimit)invalidate("phase_limit");
+                            else{
+                                lastSource_=source;lastSlot_=slot;
+                                if(candidate!=source){write(p,candidate);++rewritten_;}
+                            }
                         }
                     }
                 }
@@ -71,7 +96,15 @@ private:
     std::uint64_t elapsed(std::uint64_t slots) const noexcept {
         return static_cast<std::uint64_t>(static_cast<unsigned __int128>(slots)*1504ULL*kHz/rate_);
     }
-    void trip() noexcept {guard_=true;pendingSignal_=rewritten_!=0;}
+    void begin(std::uint64_t slot,std::uint64_t source,std::uint16_t id) noexcept {
+        qualifying_=true;ref_=id;anchorSlot_=lastSlot_=slot;anchorTicks_=lastSource_=source;
+        minResidual_=maxResidual_=0;reason_="warming_up";
+    }
+    void invalidate(const char* why) noexcept {
+        if(anchored_){guard_=true;pendingSignal_=rewritten_!=0;}
+        if(qualifying_)++warmupResets_;
+        qualifying_=false;haveCc_=false;reason_=why;
+    }
     static bool read(const Packet& p,std::uint64_t& t) noexcept {
         if(!(p[3]&0x20U)||p[4]<7U||!(p[5]&0x10U))return false;
         const auto ext=static_cast<unsigned>((p[10]&1U)<<8U)|p[11];
@@ -88,7 +121,10 @@ private:
     }
     const std::uint64_t rate_;
     CopyCbrProgramProof proof_;
-    bool anchored_=false,guard_=false,pendingSignal_=false,haveCc_=false;
+    bool anchored_=false,qualifying_=false,guard_=false,pendingSignal_=false,haveCc_=false;
+    const char* reason_="waiting_timeline";
+    std::int64_t minResidual_=0,maxResidual_=0;
+    std::uint64_t warmupResets_=0;
     std::uint16_t ref_=0x1fff;
     std::uint8_t cc_=0;
     std::uint64_t anchorSlot_=0,anchorTicks_=0,lastSlot_=0,lastSource_=0;

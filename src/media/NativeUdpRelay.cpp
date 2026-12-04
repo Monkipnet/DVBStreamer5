@@ -1218,6 +1218,13 @@ void NativeUdpRelay::run() {
                         config_.streamId,
                         std::getenv("DVBSTREAMER5_DISABLE_OBSERVER_ADAPTIVE_RESERVE_STREAM_IDS")),
                     copyEarlyTimeline);
+            const bool precisionRequested = copyEarlyTimeline &&
+                dvbstreamer5::media::mpegts::CopyCbrProgramProof::enabled(
+                    config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS")) &&
+                dvbstreamer5::media::mpegts::ObserverPcrClock::selected(
+                    config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS"));
+            // V666 adaptive qualification: opt-in only; give PCR brackets time
+            // to arrive, without changing the legacy copy or transcoded delay.
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
             // startup reservoir to absorb the async encoder's first IDR and
             // audio bursts. Honour the existing transcoded per-tile buffer,
@@ -1226,7 +1233,7 @@ void NativeUdpRelay::run() {
             const auto requestedObserverBufferMs = config_.transcodedTransport
                 ? dvbstreamer5::media::mpegts::CbrTsPacer::startupBufferMilliseconds(
                     config_.targetBitrate)
-                : (copyEarlyTimeline ? 250ULL : 0ULL);
+                : (precisionRequested ? 750ULL : (copyEarlyTimeline ? 250ULL : 0ULL));
             const auto observerPhysicalBps =
                 dvbstreamer5::media::mpegts::CbrTsPacer::decodeTargetBitrate(
                     config_.targetBitrate);
@@ -1252,9 +1259,7 @@ void NativeUdpRelay::run() {
                     std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS"));
             std::unique_ptr<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer> copyNormalizer;
             if (copyPcrNormalize) {
-                copyNormalizer = std::make_unique<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer>(observerPhysicalBps, true,
-                    dvbstreamer5::media::mpegts::ObserverPcrClock::selected(config_.streamId,
-                        std::getenv("DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS")));
+                copyNormalizer = std::make_unique<dvbstreamer5::media::mpegts::CopyCbrPcrNormalizer>(observerPhysicalBps, true, precisionRequested);
                 std::cerr << "NATIVE COPY CBR PCR NORMALIZE START stream_id=" << config_.streamId
                           << " delay_datagrams=" << copyNormalizer->delayDatagrams()
                           << " null_only=1 program_proof=pat_pmt precision=" << copyNormalizer->precisionEnabled()
@@ -1274,6 +1279,9 @@ void NativeUdpRelay::run() {
                     std::uint64_t reportCount = 0, reportUs = 0;
                     std::uint64_t pendingUs = 0, recoveredUs = 0, abandonedUs = 0;
                     bool recoveryFinished = false;
+                    bool copyTimelineReady = false;
+                    std::uint64_t copyQueueBytes = 0;
+                    bool copyRateLocked = false;
                     {
                         std::unique_lock<std::mutex> lock(observedCbrMutex);
                         observedCbrCondition.wait(lock, [&] {
@@ -1310,6 +1318,9 @@ void NativeUdpRelay::run() {
 
                         const auto now = std::chrono::steady_clock::now();
                         ready = observedCbrPacer->nextDatagram(now, cbrDatagram);
+                        copyTimelineReady = observedCbrPacer->observerTimelineActive();
+                        copyQueueBytes = observedCbrPacer->queuedBytes();
+                        copyRateLocked = observedCbrPacer->timingLocked();
                         const auto resets = observedCbrPacer->observerLateReanchors();
                         if (resets != reportedReanchors && reanchorWarningGate.allow(now)) {
                             reportedReanchors = reportCount = resets;
@@ -1339,11 +1350,12 @@ void NativeUdpRelay::run() {
                     }
                     if (!ready) continue;
                     if (copyNormalizer) {
-                        const bool outputReady = copyNormalizer->push(cbrDatagram);
+                        const bool outputReady = copyNormalizer->push(cbrDatagram,copyTimelineReady);
                         const auto reportNow = std::chrono::steady_clock::now();
                         if (reportNow-copyReportAt >= std::chrono::seconds(10)) {
                             copyReportAt=reportNow;
-                            std::cerr << "NATIVE COPY CBR PCR NORMALIZE STATUS stream_id=" << config_.streamId
+                            std::ostringstream copyMessage;
+                            copyMessage << "NATIVE COPY CBR PCR NORMALIZE STATUS stream_id=" << config_.streamId
                                       << " inserted=" << copyNormalizer->inserted()
                                       << " skipped=" << copyNormalizer->skipped()
                                       << " spts_confirmed=" << (copyNormalizer->programConfirmed()?1:0)
@@ -1354,7 +1366,15 @@ void NativeUdpRelay::run() {
                                       << " precision_guard=" << copyNormalizer->precision().guarded()
                                       << " precision_rewritten=" << copyNormalizer->precision().rewritten()
                                       << " precision_max_phase_us=" << copyNormalizer->precision().maxPhaseTicks()/27ULL
-                                      << " precision_fallback_signals=" << copyNormalizer->precision().fallbackSignals() << std::endl;
+                                      << " precision_fallback_signals=" << copyNormalizer->precision().fallbackSignals()
+                                      << " timeline_active=" << copyTimelineReady
+                                      << " rate_locked=" << copyRateLocked
+                                      << " queue_bytes=" << copyQueueBytes
+                                      << " precision_warmup_s=" << copyNormalizer->precision().warmupSeconds()
+                                      << " precision_warmup_range_us=" << copyNormalizer->precision().warmupRangeUs()
+                                      << " precision_warmup_resets=" << copyNormalizer->precision().warmupResets()
+                                      << " precision_reason=" << copyNormalizer->precision().reason() << '\n';
+                            std::cerr << copyMessage.str();
                         }
                         if (!outputReady) continue;
                     }
