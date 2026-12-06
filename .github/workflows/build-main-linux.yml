@@ -70,6 +70,10 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_early_timeline_v665.cpp src/media/CbrTsPacer.cpp -o /tmp/copy-cbr-early-v665
           /tmp/copy-cbr-early-v665
+      - name: V669 declared subscriber client identity
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_client_software_v669.cpp -o /tmp/client-software-v669
+          /tmp/client-software-v669
       - name: V668 adaptive observer clock recovery
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_clock_recovery_v668.cpp -o /tmp/observer-clock-v668

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ClientSoftware.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +16,7 @@ using ContentReceiver = std::function<bool(const std::uint8_t*, std::size_t)>;
 
 struct RequestOptions {
     Headers headers;
-    std::string userAgent = "Mozilla/5.0 DVBStreamer5";
+    std::string userAgent = "Mozilla/5.0 " + dvbstreamer5::client_software::own();
     long connectTimeoutMs = 3000;
     long readTimeoutMs = 12000;
     long writeTimeoutMs = 3000;

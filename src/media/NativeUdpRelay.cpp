@@ -694,7 +694,8 @@ void NativeUdpRelay::runHttpInput() {
         ++attempt;
         std::cerr << "NATIVE HTTP INPUT attempt=" << attempt
                   << " url=" << location << std::endl;
-        dvbstreamer5::http::Response response;
+        dvbstreamer5::client_software::advertiseHttp(options);
+    dvbstreamer5::http::Response response;
         std::string requestError;
         bool receivedAny = false;
         std::uint64_t receivedBytes = 0;

@@ -111,6 +111,7 @@ bool fetch(const std::string& rawUrl,
     if (lower(cfg.hlsAccessKeyMode) == "header" && !cfg.hlsAccessKeyName.empty() && !cfg.hlsAccessKeyValue.empty()) {
         options.headers.emplace_back(cfg.hlsAccessKeyName, cfg.hlsAccessKeyValue);
     }
+    dvbstreamer5::client_software::advertiseHttp(options);
     dvbstreamer5::http::Response response;
     const bool ok = dvbstreamer5::http::get(queryAuthenticatedUrl(rawUrl, cfg), options, response, error);
     body = std::move(response.body);

@@ -94,11 +94,13 @@ private:
     std::string handleDvbAddChannels(const std::string& body);
     std::string handleDvbTransponderEdit(const std::string& body);
     bool handleHttpStream(tcp::socket& socket, const std::string& target,
-                          const std::string& effectiveClientIp = {});
+                          const std::string& effectiveClientIp = {},
+                      const std::string& clientSoftware = {});
     bool serveHlsFile(const tcp::socket& socket, const std::string& target,
                       http::response<http::string_body>& res,
                       std::filesystem::path* directFile = nullptr,
-                      const std::string& effectiveClientIp = {});
+                      const std::string& effectiveClientIp = {},
+                      const std::string& clientSoftware = {});
     std::string handleConfigExport(const std::string& body = {});
     std::string handleConfigImport(const std::string& body);
     std::string handleTileClipboardExport(const std::string& kind, const std::string& id);

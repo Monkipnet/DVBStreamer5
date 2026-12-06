@@ -76,6 +76,7 @@ class NativeSrtOutput {
 public:
     using PeerAllowedCallback = std::function<bool(const std::string&,const std::string&)>;
     using PeerStateCallback = std::function<void(const std::string&)>;
+    using PeerIdentityCallback = std::function<void(const std::string&,const std::string&)>;
     ~NativeSrtOutput();
     NativeSrtOutput() = default;
     NativeSrtOutput(const NativeSrtOutput&) = delete;
@@ -83,7 +84,7 @@ public:
 
     bool start(const EndpointConfig& config, PeerAllowedCallback peerAllowed,
                PeerStateCallback onConnected, PeerStateCallback onDisconnected,
-               std::string& error);
+               std::string& error, PeerIdentityCallback identifiedConnected={}, PeerIdentityCallback identifiedDisconnected={});
     bool push(const std::uint8_t* data, std::size_t size);
     // Apply only to outputs with configured primary/backup failover.
     void enableFailoverClock();
@@ -118,6 +119,9 @@ private:
     PeerAllowedCallback peerAllowed_;
     PeerStateCallback onConnected_;
     PeerStateCallback onDisconnected_;
+    PeerIdentityCallback identifiedConnected_,identifiedDisconnected_;
+    void notifyConnected(const std::string& ip,const std::string& software={}) {if(identifiedConnected_)identifiedConnected_(ip,software);else if(onConnected_)onConnected_(ip);}
+    void notifyDisconnected(const std::string& ip,const std::string& software={}) {if(identifiedDisconnected_)identifiedDisconnected_(ip,software);else if(onDisconnected_)onDisconnected_(ip);}
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};

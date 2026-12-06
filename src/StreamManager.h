@@ -39,6 +39,7 @@ struct ActiveStreamSession {
     std::string streamId;
     std::string clientIp;
     std::string protocol;
+    std::string clientSoftware;
     size_t connections = 0;
     std::uint64_t connectedSeconds = 0; // Longest-lived current connection in this group.
 };
@@ -384,12 +385,12 @@ public:
 
     bool addHttpClient(const std::string& id, int fd, const std::string& clientIp,
                        const std::string& previewSession = {},
-                       const std::string& authSessionId = {});
+                       const std::string& authSessionId = {}, const std::string& clientSoftware = {});
     bool closePreviewSession(const std::string& id, const std::string& previewSession);
     bool addStreamSession(const std::string& streamId, const std::string& clientIp,
-                          const std::string& protocol);
+                          const std::string& protocol, const std::string& clientSoftware = {});
     bool removeStreamSession(const std::string& streamId, const std::string& clientIp,
-                             const std::string& protocol);
+                             const std::string& protocol, const std::string& clientSoftware = {});
     size_t activeHttpSessions(const std::string& clientIp) const;
     size_t activeSubscriberSessions(const SubscriberConfig& subscriber);
     std::vector<ActiveStreamSession> activeStreamSessions();
@@ -563,6 +564,7 @@ private:
         // HLS and individual HTTP socket sessions always use one logical connection.
         std::size_t connectionCount = 1;
         std::string previewSession;
+        std::string clientSoftware;
         std::string authSessionId; // set only for middleware-authorized HTTP TS
     };
     std::map<int, HttpClientSession> httpClients;

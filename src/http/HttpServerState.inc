@@ -1263,6 +1263,7 @@ std::string HttpServer::currentState() {
       item["stream_number"] = Json::UInt64(streamNumbers[session.streamId]);
       item["stream_name"] = streamNames.count(session.streamId) ? streamNames[session.streamId] : session.streamId;
       item["protocol"] = session.protocol == "mpegts" ? "http" : session.protocol;
+      item["client_software"] = session.clientSoftware;
       item["connections"] = Json::UInt64(session.connections);
       item["connected_seconds"] = Json::UInt64(session.connectedSeconds);
       return item;

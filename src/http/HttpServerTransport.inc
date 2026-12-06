@@ -912,7 +912,7 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                   const std::string internalTarget =
                       "/hls/" + privateHlsId + "/" + privateHlsFile;
                   std::filesystem::path directFile;
-                  if (!serveHlsFile(socket, internalTarget, res, &directFile,clientIpForRequest(socket,req))) {
+                  if (!serveHlsFile(socket, internalTarget, res, &directFile,clientIpForRequest(socket,req),declaredClientSoftware(req))) {
                       res.result(http::status::not_found);
                       res.body() = "Private HLS preview media not found";
                   } else if (!directFile.empty()) {
@@ -942,7 +942,7 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 res.result(http::status::bad_request);
                 res.set(http::field::content_type, "text/plain; charset=UTF-8");
                 res.body() = "Missing or invalid preview session";
-              } else if (handleHttpStream(socket, target,clientIpForRequest(socket,req))) {
+              } else if (handleHttpStream(socket, target,clientIpForRequest(socket,req),declaredClientSoftware(req))) {
                 return;
               } else {
                 res.result(http::status::service_unavailable);
@@ -956,7 +956,7 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
               res.result(http::status::forbidden);
               res.set(http::field::content_type, "text/plain");
               res.body() = "Stream access denied";
-            } else if (handleHttpStream(socket, target,clientIpForRequest(socket,req))) {
+            } else if (handleHttpStream(socket, target,clientIpForRequest(socket,req),declaredClientSoftware(req))) {
               return;
             }
             } else if ([&] { std::string sid, file; return resolveHlsTarget(configManager.config.streams, target, sid, file); }()) {
@@ -966,7 +966,7 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                     res.body() = "Stream access denied";
                 } else {
                     std::filesystem::path directFile;
-                    if(serveHlsFile(socket,target,res,&directFile,clientIpForRequest(socket,req))){
+                    if(serveHlsFile(socket,target,res,&directFile,clientIpForRequest(socket,req),declaredClientSoftware(req))){
                         hlsKeepAlive=res.result()==http::status::ok &&
                             req.keep_alive() && hlsRequests<7;
                         if(!directFile.empty()){

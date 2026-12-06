@@ -8887,6 +8887,17 @@ function updateSubscribersSaveButton() {
   button.classList.toggle('save-dirty', dirty);
   button.classList.toggle('save-clean', !dirty);
 }
+// Client software is a peer's declaration, not authentication.
+function subscriberClientSoftware(item) {
+  const labels = {
+    en:['Client','Unknown','Declared client software'],
+    ru:['Клиент','Неизвестен','Заявленная программа клиента'],
+    hr:['Klijent','Nepoznat','Prijavljeni klijentski program'],
+    de:['Client','Unbekannt','Angegebene Client-Software']
+  };
+  const l=labels[language]||labels.en;
+  return l[0]+': '+(item.client_software||l[1]);
+}
 function refreshSubscriberSessions() {
   if (!subscribersModalOpen) return;
   const list = document.getElementById('subscriberList');
@@ -8903,7 +8914,7 @@ function refreshSubscriberSessions() {
     const streamText = activeStreams.map(item => {
       const number = Number(item.stream_number || 0);
       const label = number > 0 ? '#' + number + ' ' + (item.stream_name || item.stream_id) : (item.stream_name || item.stream_id);
-      return label + ' (' + String(item.protocol || '').toUpperCase() + ')';
+      return label + ' (' + String(item.protocol || '').toUpperCase() + ' · ' + subscriberClientSoftware(item) + ')';
     }).join(', ');
     text.textContent = active
       ? t('activeSession') + ' (' + observedSessions + ')' + (streamText ? ': ' + streamText : '')
@@ -8962,7 +8973,7 @@ function refreshConnectionMonitoring() {
     const values = [
       item.client_ip || '',
       (number > 0 ? '#' + number + ' ' : '') + (item.stream_name || item.stream_id || ''),
-      String(item.protocol || '').toUpperCase(),
+      String(item.protocol || '').toUpperCase() + ' · ' + subscriberClientSoftware(item),
       String(Number(item.connections || 0)),
       ''
     ];

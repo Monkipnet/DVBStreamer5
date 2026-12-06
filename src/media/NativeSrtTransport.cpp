@@ -1,5 +1,6 @@
 #include "media/NativeSrtTransport.h"
 #include "StreamAuthSessions.h"
+#include "ClientSoftware.h"
 
 #include <algorithm>
 #include <array>
@@ -180,7 +181,7 @@ bool runtimeAvailable(std::string* detail){auto& a=api();if(detail){if(a.initial
 std::uint32_t runtimeVersion(){auto& a=api();return a.initialized?a.version():0;}
 
 NativeSrtInput::~NativeSrtInput(){stop();}
-bool NativeSrtInput::start(const EndpointConfig& c,DataCallback data,StateCallback state,std::string& err){stop();if(!runtimeAvailable(&err))return false;if(!data){err="native SRT input requires callback";return false;}config_=c;onData_=std::move(data);onState_=std::move(state);stopRequested_=false;running_=true;receivedBytes_=0;reconnects_=0;setError({});try{worker_=std::thread(&NativeSrtInput::run,this);}catch(const std::exception& e){running_=false;err=e.what();return false;}err.clear();return true;}
+bool NativeSrtInput::start(const EndpointConfig& c,DataCallback data,StateCallback state,std::string& err){stop();if(!runtimeAvailable(&err))return false;if(!data){err="native SRT input requires callback";return false;}config_=c;const char* advertise=std::getenv("DVBSTREAMER5_SRT_ADVERTISE_CLIENT");if(advertise&&std::string_view(advertise)=="1"&&config_.streamId.empty()&&lower(config_.mode)=="caller")config_.streamId=dvbstreamer5::client_software::own();onData_=std::move(data);onState_=std::move(state);stopRequested_=false;running_=true;receivedBytes_=0;reconnects_=0;setError({});try{worker_=std::thread(&NativeSrtInput::run,this);}catch(const std::exception& e){running_=false;err=e.what();return false;}err.clear();return true;}
 void NativeSrtInput::stop()noexcept{stopRequested_=true;if(worker_.joinable())worker_.join();running_=false;}
 void NativeSrtInput::setError(const std::string& v){std::lock_guard<std::mutex>l(errorMutex_);lastError_=v;}
 std::string NativeSrtInput::lastError()const{std::lock_guard<std::mutex>l(errorMutex_);return lastError_;}
@@ -326,7 +327,7 @@ void NativeSrtInput::run() {
 }
 
 NativeSrtOutput::~NativeSrtOutput(){stop();}
-bool NativeSrtOutput::start(const EndpointConfig& c,PeerAllowedCallback allow,PeerStateCallback con,PeerStateCallback dis,std::string& err){stop();if(!runtimeAvailable(&err))return false;config_=c;peerAllowed_=std::move(allow);onConnected_=std::move(con);onDisconnected_=std::move(dis);stopRequested_=false;running_=true;connected_=false;sentBytes_=0;droppedBytes_=0;queueOverrunBytes_=0;noPeerDiscardBytes_=0;reconnects_=0;setError({});clearQueuedData();try{worker_=std::thread(&NativeSrtOutput::run,this);}catch(const std::exception&e){running_=false;err=e.what();return false;}err.clear();return true;}
+bool NativeSrtOutput::start(const EndpointConfig& c,PeerAllowedCallback allow,PeerStateCallback con,PeerStateCallback dis,std::string& err,PeerIdentityCallback identifiedCon,PeerIdentityCallback identifiedDis){stop();if(!runtimeAvailable(&err))return false;config_=c;peerAllowed_=std::move(allow);onConnected_=std::move(con);onDisconnected_=std::move(dis);identifiedConnected_=std::move(identifiedCon);identifiedDisconnected_=std::move(identifiedDis);stopRequested_=false;running_=true;connected_=false;sentBytes_=0;droppedBytes_=0;queueOverrunBytes_=0;noPeerDiscardBytes_=0;reconnects_=0;setError({});clearQueuedData();try{worker_=std::thread(&NativeSrtOutput::run,this);}catch(const std::exception&e){running_=false;err=e.what();return false;}err.clear();return true;}
 void NativeSrtOutput::enableFailoverClock() {
     std::lock_guard<std::mutex> lock(queueMutex_);
     failoverClockEnabled_ = true;
@@ -410,14 +411,14 @@ bool NativeSrtOutput::popChunk(std::vector<std::uint8_t>&c){std::unique_lock<std
 void NativeSrtOutput::clearQueuedData(){std::lock_guard<std::mutex>l(queueMutex_);for(auto&c:queue_)droppedBytes_+=c.size();queue_.clear();queuedBytes_=0;}
 void NativeSrtOutput::run(){
     if(lower(config_.mode)=="listener"){
-        struct Peer{SrtSocket socket=kInvalidSocket;std::string ip;std::string authSessionId;};
+        struct Peer{SrtSocket socket=kInvalidSocket;std::string ip;std::string authSessionId;std::string software;};
         Socket listener;std::string e;if(!createListenerSocket(config_,listener,e)){setError(e);running_=false;connected_=false;return;}
-        struct PendingAuth {SrtSocket socket;std::string ip;std::string sessionId;std::future<bool> decision;};
+        struct PendingAuth {SrtSocket socket;std::string ip;std::string sessionId;std::future<bool> decision;std::string software;};
         std::vector<PendingAuth> pendingAuth;
         std::vector<Peer> peers;std::vector<std::uint8_t> pending;bool first=true;
         std::uint64_t observedGeneration=sourceGeneration_.load(std::memory_order_acquire);
         std::size_t payload=static_cast<std::size_t>(std::max(188,config_.payloadSize));payload-=payload%188;if(!payload)payload=188;
-        auto removePeer=[&](std::size_t i,const std::string& reason){if(i>=peers.size())return;const std::string ip=peers[i].ip;const auto authId=peers[i].authSessionId;if(peers[i].socket!=kInvalidSocket)api().close(peers[i].socket);peers.erase(peers.begin()+static_cast<std::ptrdiff_t>(i));connected_=!peers.empty();if(!reason.empty())setError(reason);if(!authId.empty())dvbstreamer5::stream_auth::SessionRegistry::instance().detach(authId);if(onDisconnected_)onDisconnected_(ip);};
+        auto removePeer=[&](std::size_t i,const std::string& reason){if(i>=peers.size())return;const std::string ip=peers[i].ip;const auto authId=peers[i].authSessionId;const auto software=peers[i].software;if(peers[i].socket!=kInvalidSocket)api().close(peers[i].socket);peers.erase(peers.begin()+static_cast<std::ptrdiff_t>(i));connected_=!peers.empty();if(!reason.empty())setError(reason);if(!authId.empty())dvbstreamer5::stream_auth::SessionRegistry::instance().detach(authId);notifyDisconnected(ip,software);};
         while(!stopRequested_){
             for(;;){
                 if(pendingAuth.size()>=16)break;
@@ -430,6 +431,7 @@ void NativeSrtOutput::run(){
                     api().get(client,0,SRTO_STREAMID,sid.data(),&sidLen)==0 &&
                     sidLen>0 && sidLen<=512 ?
                     std::string(sid.data(),static_cast<std::size_t>(sidLen)) : "";
+                const auto software=dvbstreamer5::client_software::srt(peerSid);
                 if(peerAllowed_ && config_.asyncPeerAuthorization){
                     const auto allow=peerAllowed_;
                     try {
@@ -439,7 +441,7 @@ void NativeSrtOutput::run(){
                         pendingAuth.push_back({client,peer,sid,std::async(std::launch::async,
                             [allow,peer,peerSid](){
                                 try{return allow(peer,peerSid);}catch(...){return false;}
-                            })});
+                            }),software});
                     } catch (...) {
                         api().close(client);
                         setError("SRT authentication worker unavailable");
@@ -456,8 +458,8 @@ void NativeSrtOutput::run(){
                 auto& registry=dvbstreamer5::stream_auth::SessionRegistry::instance();
                 const auto attached=registry.exists(authId)?authId:std::string{};
                 if(!attached.empty())registry.attach(attached);
-                peers.push_back({client,peer,attached});connected_=true;setError({});
-                if(onConnected_)onConnected_(peer);
+                peers.push_back({client,peer,attached,software});connected_=true;setError({});
+                notifyConnected(peer,software);
             }
             for(std::size_t i=0;i<pendingAuth.size();){
                 if(pendingAuth[i].decision.wait_for(std::chrono::milliseconds(0))!=
@@ -472,8 +474,8 @@ void NativeSrtOutput::run(){
                     auto& registry=dvbstreamer5::stream_auth::SessionRegistry::instance();
                     const auto validId=registry.exists(attached)?attached:std::string{};
                     if(!validId.empty())registry.attach(validId);
-                    peers.push_back({client,peer,validId});connected_=true;setError({});
-                    if(onConnected_)onConnected_(peer);
+                    peers.push_back({client,peer,validId,pendingAuth[i].software});connected_=true;setError({});
+                    notifyConnected(peer,pendingAuth[i].software);
                 }else{
                     api().close(client);setError("SRT middleware denied peer: "+peer);
                 }
@@ -508,16 +510,16 @@ void NativeSrtOutput::run(){
             candidate.decision.wait();
             if(candidate.socket!=kInvalidSocket)api().close(candidate.socket);
         }
-        for(auto& peer:peers){if(peer.socket!=kInvalidSocket)api().close(peer.socket);if(!peer.authSessionId.empty())dvbstreamer5::stream_auth::SessionRegistry::instance().detach(peer.authSessionId);if(onDisconnected_)onDisconnected_(peer.ip);}connected_=false;droppedBytes_+=pending.size();clearQueuedData();running_=false;return;
+        for(auto& peer:peers){if(peer.socket!=kInvalidSocket)api().close(peer.socket);if(!peer.authSessionId.empty())dvbstreamer5::stream_auth::SessionRegistry::instance().detach(peer.authSessionId);notifyDisconnected(peer.ip,peer.software);}connected_=false;droppedBytes_+=pending.size();clearQueuedData();running_=false;return;
     }
     bool first=true;std::vector<std::uint8_t>pending;
     std::uint64_t observedGeneration=sourceGeneration_.load(std::memory_order_acquire);
-    while(!stopRequested_){Socket s;std::string peer,e;if(!establishConnection(config_,true,s,peer,stopRequested_,e)){if(stopRequested_)break;setError(e);++reconnects_;clearQueuedData();pause(stopRequested_);continue;}if(peerAllowed_&&!peerAllowed_(peer,"")){setError("SRT peer rejected: "+peer);clearQueuedData();pause(stopRequested_);continue;}if(!first)++reconnects_;first=false;connected_=true;setError({});if(onConnected_)onConnected_(peer);bool lost=false;pending.clear();while(!stopRequested_&&!lost){std::vector<std::uint8_t>c;if(!popChunk(c))break;
+    while(!stopRequested_){Socket s;std::string peer,e;if(!establishConnection(config_,true,s,peer,stopRequested_,e)){if(stopRequested_)break;setError(e);++reconnects_;clearQueuedData();pause(stopRequested_);continue;}if(peerAllowed_&&!peerAllowed_(peer,"")){setError("SRT peer rejected: "+peer);clearQueuedData();pause(stopRequested_);continue;}if(!first)++reconnects_;first=false;connected_=true;setError({});notifyConnected(peer);bool lost=false;pending.clear();while(!stopRequested_&&!lost){std::vector<std::uint8_t>c;if(!popChunk(c))break;
         const auto currentGeneration=sourceGeneration_.load(std::memory_order_acquire);
         if(currentGeneration!=observedGeneration){
             pending.clear();observedGeneration=currentGeneration;c.clear();
         }
-        if(c.empty()){if(api().state(s.s)!=SRTS_CONNECTED)lost=true;continue;}pending.insert(pending.end(),c.begin(),c.end());std::size_t payload=static_cast<std::size_t>(std::max(188,config_.payloadSize));payload-=payload%188;if(!payload)payload=188;std::size_t off=0;while(pending.size()-off>=payload){int n=api().send(s.s,reinterpret_cast<const char*>(pending.data()+off),static_cast<int>(payload),-1,1);if(n!=static_cast<int>(payload)){setError(n<=0?"SRT send disconnected: "+api().lastError():"partial SRT MPEG-TS message");lost=true;break;}sentBytes_+=static_cast<std::uint64_t>(n);off+=payload;}if(off)pending.erase(pending.begin(),pending.begin()+static_cast<std::ptrdiff_t>(off));}connected_=false;if(onDisconnected_)onDisconnected_(peer);droppedBytes_+=pending.size();pending.clear();clearQueuedData();if(!stopRequested_)pause(stopRequested_);}running_=false;connected_=false;
+        if(c.empty()){if(api().state(s.s)!=SRTS_CONNECTED)lost=true;continue;}pending.insert(pending.end(),c.begin(),c.end());std::size_t payload=static_cast<std::size_t>(std::max(188,config_.payloadSize));payload-=payload%188;if(!payload)payload=188;std::size_t off=0;while(pending.size()-off>=payload){int n=api().send(s.s,reinterpret_cast<const char*>(pending.data()+off),static_cast<int>(payload),-1,1);if(n!=static_cast<int>(payload)){setError(n<=0?"SRT send disconnected: "+api().lastError():"partial SRT MPEG-TS message");lost=true;break;}sentBytes_+=static_cast<std::uint64_t>(n);off+=payload;}if(off)pending.erase(pending.begin(),pending.begin()+static_cast<std::ptrdiff_t>(off));}connected_=false;notifyDisconnected(peer);droppedBytes_+=pending.size();pending.clear();clearQueuedData();if(!stopRequested_)pause(stopRequested_);}running_=false;connected_=false;
 }
 
 } // namespace dvbstreamer5::media::srt

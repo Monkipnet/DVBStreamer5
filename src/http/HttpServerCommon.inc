@@ -1,5 +1,12 @@
 #include "HttpServer.h"
 #include "AppVersion.h"
+#include "ClientSoftware.h"
+
+static std::string declaredClientSoftware(const http::request<http::string_body>& req) {
+    const auto ua=req[http::field::user_agent];
+    const auto marker=req["X-DVBStreamer5-Client"];
+    return dvbstreamer5::client_software::http({ua.data(),ua.size()},{marker.data(),marker.size()});
+}
 #include "http/TsdecryptViewerDecodeGate.h"
 #include "StreamAuthBackend.h"
 #include "StreamAuthSessions.h"

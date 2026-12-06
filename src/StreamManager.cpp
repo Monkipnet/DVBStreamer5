@@ -1414,13 +1414,13 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
                     }
                     return isClientAllowedForStream(currentStreamId,peerIp);
                 },
-                [this, currentStreamId](const std::string& peerIp) {
-                    if (!peerIp.empty()) addStreamSession(currentStreamId, peerIp, "srt");
+                {}, {}, srtError,
+                [this, currentStreamId](const std::string& peerIp,const std::string& software) {
+                    if (!peerIp.empty()) addStreamSession(currentStreamId, peerIp, "srt",software);
                 },
-                [this, currentStreamId](const std::string& peerIp) {
-                    if (!peerIp.empty()) removeStreamSession(currentStreamId, peerIp, "srt");
-                },
-                srtError)) {
+                [this, currentStreamId](const std::string& peerIp,const std::string& software) {
+                    if (!peerIp.empty()) removeStreamSession(currentStreamId, peerIp, "srt",software);
+                })) {
             CardManager::instance().releaseService(streamConfig.id);
             if (error) *error = srtError.empty() ? "native SRT output failed" : srtError;
             return false;
@@ -3607,7 +3607,7 @@ std::map<std::string, StreamState*> StreamManager::snapshot() {
 
 bool StreamManager::addHttpClient(const std::string& id, int fd, const std::string& clientIp,
                                   const std::string& previewSession,
-                                  const std::string& authSessionId) {
+                                  const std::string& authSessionId, const std::string& clientSoftware) {
     std::shared_ptr<dvbstreamer5::media::network::NativePreviewHub> hub;
     {
         std::lock_guard<std::mutex> lock(managerMutex);
@@ -3707,6 +3707,7 @@ bool StreamManager::addHttpClient(const std::string& id, int fd, const std::stri
         httpClients[fd] = {id, normalizeIpAddress(clientIp), "mpegts",
                            std::chrono::steady_clock::now(), upstreamFd, previewSession};
         httpClients[fd].authSessionId=authSessionId;
+        httpClients[fd].clientSoftware=clientSoftware;
     }
     if(!authSessionId.empty())
         dvbstreamer5::stream_auth::SessionRegistry::instance().attach(authSessionId);
@@ -3766,14 +3767,14 @@ bool StreamManager::closePreviewSession(const std::string& id, const std::string
 }
 
 bool StreamManager::addStreamSession(const std::string& streamId, const std::string& clientIp,
-                                     const std::string& protocol) {
+                                     const std::string& protocol, const std::string& clientSoftware) {
     if (streamId.empty() || clientIp.empty()) return false;
     std::lock_guard<std::mutex> lock(managerMutex);
     const std::string ip = normalizeIpAddress(clientIp);
     // HLS performs many independent HTTP requests per viewer. Reuse one logical
     // session per protocol/stream/client and only refresh its activity timestamp;
     // otherwise every .m3u8/.ts request allocates another map node for two minutes.
-    const std::string key = protocol + ":" + streamId + ":" + ip;
+    const std::string key = protocol + ":" + streamId + ":" + ip + (protocol=="srt" ? "\n"+clientSoftware : "");
     const bool callbackDriven = protocol == "srt" || protocol == "rtsp" || protocol == "rtmp";
     auto existing = adHocSessions.find(key);
     if (callbackDriven && existing != adHocSessions.end()) {
@@ -3785,6 +3786,7 @@ bool StreamManager::addStreamSession(const std::string& streamId, const std::str
     session.streamId = streamId;
     session.clientIp = ip;
     session.protocol = protocol;
+    session.clientSoftware = clientSoftware;
     session.lastActivity = std::chrono::steady_clock::now();
     session.upstreamFd = -1;
     session.previewSession.clear();
@@ -3792,12 +3794,12 @@ bool StreamManager::addStreamSession(const std::string& streamId, const std::str
 }
 
 bool StreamManager::removeStreamSession(const std::string& streamId, const std::string& clientIp,
-                                        const std::string& protocol) {
+                                        const std::string& protocol, const std::string& clientSoftware) {
     const std::string ip = normalizeIpAddress(clientIp);
     bool removed = false;
     std::lock_guard<std::mutex> lock(managerMutex);
     for (auto it = adHocSessions.begin(); it != adHocSessions.end();) {
-        if (it->second.streamId == streamId && it->second.clientIp == ip && it->second.protocol == protocol) {
+        if (it->second.streamId == streamId && it->second.clientIp == ip && it->second.protocol == protocol && (protocol!="srt" || it->second.clientSoftware==clientSoftware)) {
             const bool callbackDriven = protocol == "srt" || protocol == "rtsp" || protocol == "rtmp";
             if (callbackDriven && it->second.connectionCount > 1) {
                 --it->second.connectionCount;
@@ -3856,11 +3858,12 @@ std::vector<ActiveStreamSession> StreamManager::activeStreamSessions() {
     const auto now = std::chrono::steady_clock::now();
     pruneExpiredAdHocSessionsLocked(now);
     auto add = [&](const HttpClientSession& session) {
-        const std::string key = session.clientIp + "\n" + session.streamId + "\n" + session.protocol;
+        const std::string key = session.clientIp + "\n" + session.streamId + "\n" + session.protocol + "\n" + session.clientSoftware;
         auto& out = grouped[key];
         out.streamId = session.streamId;
         out.clientIp = session.clientIp;
         out.protocol = session.protocol;
+        out.clientSoftware = session.clientSoftware;
         out.connections += session.connectionCount;
         // Grouped HTTP sockets retain the oldest currently connected socket.
         // For HLS, the initial logical session survives segment requests.

@@ -726,7 +726,7 @@ std::string HttpServer::handleDvbAddChannels(const std::string& body) {
 }
 
 bool HttpServer::handleHttpStream(tcp::socket& socket, const std::string& target,
-                                  const std::string& effectiveClientIp) {
+                                  const std::string& effectiveClientIp, const std::string& clientSoftware) {
     std::string id;
     const bool publicHttp = resolveHttpMpegTsTarget(configManager.config.streams, target, id);
     if (!publicHttp) {
@@ -783,14 +783,14 @@ bool HttpServer::handleHttpStream(tcp::socket& socket, const std::string& target
             "http",id,clientIp,q==std::string::npos?"":target.substr(q+1));
     }
     streamManager.addHttpClient(id, fd, endpointError ? "" : clientIp,
-                                previewToken,middlewareSession);
+                                previewToken,middlewareSession,clientSoftware);
     return true;
 }
 
 bool HttpServer::serveHlsFile(const tcp::socket& socket, const std::string& target,
                               http::response<http::string_body>& res,
                               std::filesystem::path* directFile,
-                              const std::string& effectiveClientIp) {
+                              const std::string& effectiveClientIp, const std::string& clientSoftware) {
     if(directFile)directFile->clear();
     std::string id;
     std::string fileName;
@@ -955,7 +955,7 @@ bool HttpServer::serveHlsFile(const tcp::socket& socket, const std::string& targ
         (segmentExt == ".ts" || segmentExt == ".m4s" ||
          segmentExt == ".mp4" || segmentExt == ".aac");
     if (!endpointError && !clientIp.empty() && mediaDelivered) {
-        streamManager.addStreamSession(id, clientIp, "hls");
+        streamManager.addStreamSession(id, clientIp, "hls",clientSoftware);
     }
     // V340: a successful media response (not merely a startup playlist)
     // proves HLS playback has reached its first real segment. End the cold
