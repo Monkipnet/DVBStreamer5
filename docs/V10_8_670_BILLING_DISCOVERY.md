@@ -15,3 +15,5 @@ Sessions are existing HTTP connections, logical public HLS viewers, and grouped 
 Tests: isolated HTTP request/response handler contract, defaults, key scope and rotation, duplicate header, actual peer, invalid pagination, no secrets, sidecar permissions, restart and independent instances, rate, disabled-path cost. Full main workflow includes existing regressions. No live deployment made by this change.
 
 Additional CI: actual executable with two isolated temporary configuration directories, scope checks against existing state/disconnect/session endpoints, restart persistence, parallel control-plane health latency measurement. V669 identity test compares advertised version to AppVersion rather than hardcoding the previous version. This does not replace live streaming load/PCR checks.
+
+Snapshot lock work has a conservative 5 ms deadline checked per record; return 503 instead of waiting for media-management operations. Full per-instance purge removes only that instance's Billing sidecar. Old OnDemand HLS session guard updated for the metadata argument, original viewer semantics unchanged.

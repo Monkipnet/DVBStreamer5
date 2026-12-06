@@ -3893,9 +3893,15 @@ bool StreamManager::billingDiscoverySnapshot(bool sessions,dvbstreamer5::billing
     if(!lock||streams.size()>kMaxRows)return false;
     if(sessions&&(httpClients.size()>kMaxRows||adHocSessions.size()>kMaxRows-httpClients.size()))return false;
     out.active.clear();out.viewers.clear();
-    for(const auto& [id,state]:streams)if(state->active.load()&&id.size()<=128)out.active.push_back(id);
-    if(!sessions)return true;
     const auto now=std::chrono::steady_clock::now();
+    const auto deadline=now+std::chrono::milliseconds(5);
+    if(!sessions){
+        for(const auto& [id,state]:streams){
+            if(std::chrono::steady_clock::now()>=deadline)return false;
+            if(state->active.load()&&id.size()<=128)out.active.push_back(id);
+        }
+        return true;
+    }
     auto add=[&](const std::string& key,const HttpClientSession& s){
         if(!s.previewSession.empty()||s.clientIp.subscriberFilterExempt||s.streamId.size()>128||key.size()>2048)return;
         auto started=s.connectedAt,last=s.lastActivity;
@@ -3906,8 +3912,14 @@ bool StreamManager::billingDiscoverySnapshot(bool sessions,dvbstreamer5::billing
         }else if(s.protocol!="mpegts"&&s.protocol!="http"&&s.protocol!="srt"&&s.protocol!="rtsp"&&s.protocol!="rtmp")return;
         out.viewers.push_back({key,s.streamId,s.protocol,static_cast<std::uint64_t>(s.connectionCount),started,last});
     };
-    for(const auto& [fd,s]:httpClients)add("http:"+std::to_string(fd),s);
-    for(const auto& [key,s]:adHocSessions)add("adhoc:"+key,s);
+    for(const auto& [fd,s]:httpClients){
+        if(std::chrono::steady_clock::now()>=deadline)return false;
+        add("http:"+std::to_string(fd),s);
+    }
+    for(const auto& [key,s]:adHocSessions){
+        if(std::chrono::steady_clock::now()>=deadline)return false;
+        add("adhoc:"+key,s);
+    }
     return true;
 }
 

@@ -65,6 +65,12 @@ int main(){
     assert(!keys::inScope("/api/billing/v1/channels","GET"));
     auto admin=request("/api/billing-admin/settings");auto v=body(m.admin(admin,"127.0.0.1",true));
     assert(!v.isMember("key_sha256")&&!v.isMember("api_key"));
+    auto wrongIps=enable;wrongIps.body()=R"({"enabled":true,"allowed_ips":"192.0.2.10"})";
+    assert(m.admin(wrongIps,"127.0.0.1",true).result_int()==400);
+    auto onlyV4=enable;onlyV4.body()=R"({"enabled":true,"allowed_ips":"127.0.0.1"})";
+    assert(m.admin(onlyV4,"127.0.0.1",true).result_int()==200);
+    assert(m.discover(r,"::1",provider).result_int()==403);
+    assert(m.admin(enable,"127.0.0.1",true).result_int()==200);
     // Concurrent snapshot readers fail fast instead of queuing behind locks.
     std::atomic<bool> entered{false},release{false};
     auto slow=[&](bool,Snapshot&){entered=true;while(!release.load())std::this_thread::yield();return true;};

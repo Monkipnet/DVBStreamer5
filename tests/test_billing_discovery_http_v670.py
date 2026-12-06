@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import tempfile
 import time
 
 binary = Path(sys.argv[1]).resolve()
+expected_version = re.search(r'kProgramVersion\s*=\s*"([^"]+)"', (Path(__file__).resolve().parents[1]/'src/AppVersion.h').read_text()).group(1)
 legacy = secrets.token_hex(32)
 password = secrets.token_hex(16)
 basic = "Basic " + base64.b64encode(("admin:" + password).encode()).decode()
@@ -104,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="billing-http-v670-") as tmp:
             h={"X-API-Key":key}
             cap=json.loads(req(pa,"/api/billing/v1/capabilities",headers=h))
             assert cap["api_version"]==1 and cap["instance_id"]==instance
-            assert cap["program_version"]=="10.8.670"
+            assert cap["program_version"]==expected_version
             channels=json.loads(req(pa,"/api/billing/v1/channels?limit=1",headers=h))
             assert channels["channels"]==[{"id":"stream-test","name":"Test channel","tvg_id":"test.tv",
                 "outputs":["http"],"active":False,"authorization_required":False}]

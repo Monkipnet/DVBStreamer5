@@ -63,7 +63,7 @@ if (( PURGE )); then
     if [[ "$INSTANCE" == legacy ]]; then
         # This directory may also contain instances/ used by other services.
         # Never recursively remove it or touch its child instance directories.
-        for file in dvbstreamer5-config.json dvbstreamer5-subscribers.json dvbstreamer5-ui.key; do
+        for file in dvbstreamer5-config.json dvbstreamer5-subscribers.json dvbstreamer5-ui.key billing-discovery.json; do
             rm -f -- "$CONFIG_DIR/$file"
         done
         # Legacy OSCam config is intentionally retained unless independently

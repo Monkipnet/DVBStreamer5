@@ -23,7 +23,7 @@ assert.ok(monitor.includes('session.lastActivity, now'), 'must use last media ac
 assert.ok(monitor.includes('hasHttpClient || hasRecentHlsMedia'), 'viewer presence must block idle stop');
 assert.ok(monitor.includes('if (isStreamActive(id))'), 'idle shutdown guard missing');
 assert.ok(monitor.includes('stopStream(id)'), 'OnDemand must still stop when idle');
-assert.ok(dvbMedia.includes('streamManager.addStreamSession(id, clientIp, "hls")'),
+assert.ok(dvbMedia.includes('streamManager.addStreamSession(id, clientIp, "hls",clientSoftware,publicViewer)'),
   'successful HLS media must refresh logical session');
 assert.ok(dvbMedia.includes('const bool mediaDelivered = res.result() == http::status::ok'),
   'HLS session cannot be created from a failed response');
