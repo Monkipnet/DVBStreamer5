@@ -144,7 +144,47 @@ static void precisionFixture(bool fail,bool bad,bool wrap,bool timeline=true,boo
     req(qualified?clock.rewritten()>0:clock.rewritten()==0,"rewrite counter");
     if(unstable)req(clock.warmupResets()>0,"unstable window must reset");
 }
+// Two real source gaps after qualification, with fresh PSI and a blocked
+// reservoir interval on return. Assert no writes during every recovery warmup.
+static void precisionRecoveryFixture(bool blocked) {
+    CopyCbrPrecisionClock clock(rate);
+    unsigned cc=0,signals=0;
+    std::uint64_t lastRewrite=0;
+    const std::uint64_t slotsPerSecond=rate/1504ULL;
+    for(std::uint64_t slot=0;slot<205ULL*slotsPerSecond;++slot){
+        const auto ns=slot*1504ULL*1000ULL/rate; // nominal milliseconds
+        const bool gap=(ns>=65000&&ns<67000)||(ns>=132000&&ns<134000);
+        const bool ready=!(ns>=65000&&ns<69000)&&!(ns>=132000&&ns<136000)&&
+            (!blocked||ns<65000);
+        const bool anchor=!gap&&slot>=2&&(slot-2)%50==0;
+        auto p=nullp();
+        if(!gap&&slot%300==0)p=pat();
+        else if(!gap&&slot%300==1)p=pmt();
+        else if(anchor){
+            const auto t=(10000000ULL+slot*1504ULL*N::kHz/rate+((slot/50)%2?54000ULL:0ULL))%N::kWrap;
+            CbrOutputPcrSmoothingPolicy::makeClockOnly(p,258,cc,t);
+            p[3]=0x30|(cc++&15U);p[4]=7;
+        }
+        const auto original=p;
+        clock.process(p,slot,true,ready);
+        if(anchor&&(p[5]&0x80U)&&!(original[5]&0x80U))++signals;
+        if(!clock.active()){
+            req(clock.rewritten()==lastRewrite,"rewrite while recovering");
+            if(anchor)req(read(p)==read(original),"recovery changed PCR");
+        }
+        if(ns>=69000&&ns<129000)req(!clock.active(),"early rearm");
+        if(ns>=136000&&ns<196000)req(!clock.active(),"early second rearm");
+        lastRewrite=clock.rewritten();
+    }
+    req(clock.recoveries()==(blocked?0U:2U),"automatic recovery count");
+    req(clock.guardTrips()==(blocked?1U:2U),"recovery guard count");
+    req(signals==(blocked?1U:2U),"one fallback signal per epoch");
+    req(clock.active()!=blocked,"recovered active state");
+    req(clock.rewritten()>0,"initial rewrite");
+}
 int main() {
+    precisionRecoveryFixture(false);
+    precisionRecoveryFixture(true);
     using C=CopyCbrPrecisionClock;
     req(C::enabled("new-copy",nullptr),"V667 default precision");
     req(!C::enabled("",nullptr),"empty stream id");

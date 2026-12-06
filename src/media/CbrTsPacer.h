@@ -67,6 +67,14 @@ public:
     std::uint64_t observerRecoveryPendingUs() const noexcept { return observerRecovery_.pendingUs(); }
     std::uint64_t observerRecoveredUs() const noexcept { return observerRecovery_.recoveredUs(); }
     std::uint64_t observerRecoveryAbandonedUs() const noexcept { return observerRecovery_.abandonedUs(); }
+    // Called before the observer worker starts; never changes WISI or transcode policy.
+    void enableCopyAdaptiveClockRecovery() noexcept { if(copyEarlyTimeline_)observerRecovery_.enableAdaptive(); }
+    bool copyAdaptiveClockRecovery() const noexcept { return observerRecovery_.adaptive(); }
+    std::uint64_t observerRecoveryLimitUs() const noexcept { return observerRecovery_.limitUs(); }
+    std::uint64_t observerRecoveryPausedUs() const noexcept { return observerRecovery_.pausedUs(); }
+    std::uint64_t observerRecoveryOutageResets() const noexcept { return observerRecovery_.outageResets(); }
+    std::uint64_t observerRecoveryTimeoutResets() const noexcept { return observerRecovery_.timeoutResets(); }
+    bool copyRecoveryReady(std::chrono::steady_clock::time_point now) const noexcept;
     std::uint64_t targetBitrate() const noexcept;
     std::uint64_t sourcePayloadBitrate() const noexcept;
     std::uint64_t usefulPaceBitrate() const noexcept;
@@ -336,6 +344,8 @@ private:
     std::uint64_t observerLateReanchors_ = 0;
     std::uint64_t observerLateReanchorUs_ = 0;
     ObserverClockRecovery observerRecovery_;
+    std::chrono::steady_clock::time_point lastUsefulArrival_{};
+    bool haveUsefulArrival_=false;
 
     std::uint64_t usefulToken_ = 0;
     std::uint8_t nullContinuityCounter_ = 0;

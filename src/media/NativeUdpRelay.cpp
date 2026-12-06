@@ -1223,6 +1223,7 @@ void NativeUdpRelay::run() {
                     config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PCR_STREAM_IDS")) &&
                 dvbstreamer5::media::mpegts::CopyCbrPrecisionClock::enabled(
                     config_.streamId,std::getenv("DVBSTREAMER5_COPY_CBR_PRECISION_STREAM_IDS"));
+            if(precisionRequested) observedCbrPacer->enableCopyAdaptiveClockRecovery();
             // V667: default-on qualified copy clock; give PCR brackets time
             // to arrive, without changing the legacy copy or transcoded delay.
             // V336: an observer-only SRT/HTTP CBR output has no WISI sender
@@ -1281,7 +1282,8 @@ void NativeUdpRelay::run() {
                     bool recoveryFinished = false;
                     bool copyTimelineReady = false;
                     std::uint64_t copyQueueBytes = 0;
-                    bool copyRateLocked = false;
+                    bool copyRateLocked = false, copyRecoveryReady = false;
+                    std::uint64_t recoveryLimitUs=0,recoveryPausedUs=0,recoveryOutages=0,recoveryTimeouts=0;
                     {
                         std::unique_lock<std::mutex> lock(observedCbrMutex);
                         observedCbrCondition.wait(lock, [&] {
@@ -1327,6 +1329,11 @@ void NativeUdpRelay::run() {
                             reportUs = observedCbrPacer->observerLateReanchorUs();
                         }
                         pendingUs = observedCbrPacer->observerRecoveryPendingUs();
+                        copyRecoveryReady=observedCbrPacer->copyRecoveryReady(now)&&pendingUs==0;
+                        recoveryLimitUs=observedCbrPacer->observerRecoveryLimitUs();
+                        recoveryPausedUs=observedCbrPacer->observerRecoveryPausedUs();
+                        recoveryOutages=observedCbrPacer->observerRecoveryOutageResets();
+                        recoveryTimeouts=observedCbrPacer->observerRecoveryTimeoutResets();
                         recoveryFinished = wasRecovering && pendingUs == 0;
                         wasRecovering = pendingUs != 0;
                         if (reportCount != 0 || recoveryFinished) {
@@ -1345,12 +1352,16 @@ void NativeUdpRelay::run() {
                                 << " total_late_us=" << reportUs;
                         message << " recovery_pending_us=" << pendingUs
                                 << " recovered_us=" << recoveredUs
-                                << " abandoned_us=" << abandonedUs << '\n';
+                                << " abandoned_us=" << abandonedUs
+                                << " recovery_limit_us=" << recoveryLimitUs
+                                << " recovery_paused_us=" << recoveryPausedUs
+                                << " recovery_outage_resets=" << recoveryOutages
+                                << " recovery_timeout_resets=" << recoveryTimeouts << '\n';
                         std::cerr << message.str();
                     }
                     if (!ready) continue;
                     if (copyNormalizer) {
-                        const bool outputReady = copyNormalizer->push(cbrDatagram,copyTimelineReady);
+                        const bool outputReady = copyNormalizer->push(cbrDatagram,copyTimelineReady,copyRecoveryReady);
                         const auto reportNow = std::chrono::steady_clock::now();
                         if (reportNow-copyReportAt >= std::chrono::seconds(10)) {
                             copyReportAt=reportNow;
@@ -1373,7 +1384,17 @@ void NativeUdpRelay::run() {
                                       << " precision_warmup_s=" << copyNormalizer->precision().warmupSeconds()
                                       << " precision_warmup_range_us=" << copyNormalizer->precision().warmupRangeUs()
                                       << " precision_warmup_resets=" << copyNormalizer->precision().warmupResets()
-                                      << " precision_reason=" << copyNormalizer->precision().reason() << '\n';
+                                      << " precision_reason=" << copyNormalizer->precision().reason()
+                                      << " precision_recovering=" << copyNormalizer->precision().recovering()
+                                      << " precision_guard_trips=" << copyNormalizer->precision().guardTrips()
+                                      << " precision_recoveries=" << copyNormalizer->precision().recoveries()
+                                      << " precision_last_guard=" << copyNormalizer->precision().lastGuardReason()
+                                      << " recovery_ready=" << copyRecoveryReady
+                                      << " recovery_pending_us=" << pendingUs
+                                      << " recovery_limit_us=" << recoveryLimitUs
+                                      << " recovery_paused_us=" << recoveryPausedUs
+                                      << " recovery_outage_resets=" << recoveryOutages
+                                      << " recovery_timeout_resets=" << recoveryTimeouts << '\n';
                             std::cerr << copyMessage.str();
                         }
                         if (!outputReady) continue;

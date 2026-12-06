@@ -77,6 +77,7 @@ bool CbrTsPacer::enqueueAt(
         observerAudioPriority_.enqueue(packet, totalUsefulPackets_);
     ++totalUsefulPackets_;
     observeArrival(arrivalTime);
+    lastUsefulArrival_=arrivalTime;haveUsefulArrival_=true;
     observeSourcePcr(packet);
 
     if (!started_) {
@@ -533,8 +534,14 @@ bool CbrTsPacer::nextDatagram(
     if (sourcePllMode_) {
         const auto nominal = std::chrono::duration_cast<std::chrono::nanoseconds>(
             nextDeadline_ - previousDeadline);
-        nextDeadline_ -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            observerRecovery_.correction(nominal));
+        const bool adaptive=observerRecovery_.adaptive();
+        const bool debt=observerRecovery_.pending();
+        const auto step=adaptive && debt
+            ? observerRecovery_.adaptiveCorrection(nominal,now,copyRecoveryReady(now),
+                !haveUsefulArrival_ || now-lastUsefulArrival_>std::chrono::seconds(2),
+                bufferedMediaMilliseconds())
+            : observerRecovery_.correction(nominal);
+        nextDeadline_ -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(step);
     }
     return true;
 }
@@ -544,6 +551,14 @@ void CbrTsPacer::reanchorDeadline(
     observerRecovery_.reset();
     nextDeadline_ = now;
     pacingRemainder_ = 0;
+}
+
+bool CbrTsPacer::copyRecoveryReady(std::chrono::steady_clock::time_point now) const noexcept {
+    return copyEarlyTimeline_ && observerTimelineActive_ && pcrTimingLocked_ &&
+        haveUsefulArrival_ && now>=lastUsefulArrival_ &&
+        now-lastUsefulArrival_<=std::chrono::milliseconds(250) &&
+        bufferedMediaMilliseconds()>=150ULL &&
+        sourceSchedule_.hasLookahead(emittedUsefulPackets_);
 }
 
 bool CbrTsPacer::started() const noexcept { return started_; }
