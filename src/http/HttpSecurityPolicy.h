@@ -40,6 +40,7 @@ inline std::size_t maxRequestBodyBytes(const std::string& target,
                                        bool panelAuthenticated=false) {
     if(method!="POST" && method!="PUT")return 16U*1024U;
     if(target=="/api/panel/login")return 4096U;
+    if(target.rfind("/api/billing-admin/",0)==0)return 4096U;
     // Preserve existing 512 MiB backup-upload functionality for authenticated
     // administrators. Unauthenticated callers cannot allocate this body.
     if(target.rfind("/api/upload-backup-file",0)==0)

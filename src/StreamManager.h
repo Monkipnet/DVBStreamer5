@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ConfigManager.h"
+#include "BillingDiscoverySnapshot.h"
 #include "media/DvbEpgCollector.h"
 #include "DvbSubtitlePassthrough.h"
 #include "media/NativePreviewHub.h"
@@ -388,12 +389,13 @@ public:
                        const std::string& authSessionId = {}, const std::string& clientSoftware = {});
     bool closePreviewSession(const std::string& id, const std::string& previewSession);
     bool addStreamSession(const std::string& streamId, const std::string& clientIp,
-                          const std::string& protocol, const std::string& clientSoftware = {});
+                          const std::string& protocol, const std::string& clientSoftware = {}, bool publicViewer = true);
     bool removeStreamSession(const std::string& streamId, const std::string& clientIp,
                              const std::string& protocol, const std::string& clientSoftware = {});
     size_t activeHttpSessions(const std::string& clientIp) const;
     size_t activeSubscriberSessions(const SubscriberConfig& subscriber);
     std::vector<ActiveStreamSession> activeStreamSessions();
+    bool billingDiscoverySnapshot(bool sessions,dvbstreamer5::billing::Snapshot& out);
     size_t resetHttpSessions(const std::string& clientIp);
     size_t disconnectAuthSession(const std::string& sessionId);
     size_t enforceSubscriberAccess();
@@ -566,6 +568,8 @@ private:
         std::string previewSession;
         std::string clientSoftware;
         std::string authSessionId; // set only for middleware-authorized HTTP TS
+        // Public HLS activity is separate from authenticated panel preview.
+        std::chrono::steady_clock::time_point billingPublicStarted{},billingPublicLast{};
     };
     std::map<int, HttpClientSession> httpClients;
     std::unique_ptr<dvbstreamer5::media::network::HttpTsEpollDispatcher> httpEpollDispatcher_;

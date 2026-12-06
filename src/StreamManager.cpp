@@ -3767,7 +3767,7 @@ bool StreamManager::closePreviewSession(const std::string& id, const std::string
 }
 
 bool StreamManager::addStreamSession(const std::string& streamId, const std::string& clientIp,
-                                     const std::string& protocol, const std::string& clientSoftware) {
+                                     const std::string& protocol, const std::string& clientSoftware, bool publicViewer) {
     if (streamId.empty() || clientIp.empty()) return false;
     std::lock_guard<std::mutex> lock(managerMutex);
     const std::string ip = normalizeIpAddress(clientIp);
@@ -3788,6 +3788,12 @@ bool StreamManager::addStreamSession(const std::string& streamId, const std::str
     session.protocol = protocol;
     session.clientSoftware = clientSoftware;
     session.lastActivity = std::chrono::steady_clock::now();
+    if(protocol=="hls"&&publicViewer){
+        if(session.billingPublicLast==std::chrono::steady_clock::time_point{}||
+           session.lastActivity-session.billingPublicLast>kAdHocSessionTtl)
+            session.billingPublicStarted=session.lastActivity;
+        session.billingPublicLast=session.lastActivity;
+    }
     session.upstreamFd = -1;
     session.previewSession.clear();
     return true;
@@ -3877,6 +3883,32 @@ std::vector<ActiveStreamSession> StreamManager::activeStreamSessions() {
     std::vector<ActiveStreamSession> result;
     for (auto& [key, session] : grouped) { (void)key; result.push_back(std::move(session)); }
     return result;
+}
+
+// Metadata only. Never wait behind stream startup/teardown, prune sessions,
+ // or retain a live StreamState pointer outside the lock.
+bool StreamManager::billingDiscoverySnapshot(bool sessions,dvbstreamer5::billing::Snapshot& out) {
+    using namespace dvbstreamer5::billing;
+    std::unique_lock<std::mutex> lock(managerMutex,std::try_to_lock);
+    if(!lock||streams.size()>kMaxRows)return false;
+    if(sessions&&(httpClients.size()>kMaxRows||adHocSessions.size()>kMaxRows-httpClients.size()))return false;
+    out.active.clear();out.viewers.clear();
+    for(const auto& [id,state]:streams)if(state->active.load()&&id.size()<=128)out.active.push_back(id);
+    if(!sessions)return true;
+    const auto now=std::chrono::steady_clock::now();
+    auto add=[&](const std::string& key,const HttpClientSession& s){
+        if(!s.previewSession.empty()||s.clientIp.subscriberFilterExempt||s.streamId.size()>128||key.size()>2048)return;
+        auto started=s.connectedAt,last=s.lastActivity;
+        if(s.protocol=="hls"){
+            if(s.billingPublicLast==std::chrono::steady_clock::time_point{}||
+               now-s.billingPublicLast>kAdHocSessionTtl)return;
+            started=s.billingPublicStarted;last=s.billingPublicLast;
+        }else if(s.protocol!="mpegts"&&s.protocol!="http"&&s.protocol!="srt"&&s.protocol!="rtsp"&&s.protocol!="rtmp")return;
+        out.viewers.push_back({key,s.streamId,s.protocol,static_cast<std::uint64_t>(s.connectionCount),started,last});
+    };
+    for(const auto& [fd,s]:httpClients)add("http:"+std::to_string(fd),s);
+    for(const auto& [key,s]:adHocSessions)add("adhoc:"+key,s);
+    return true;
 }
 
 size_t StreamManager::disconnectAuthSession(const std::string& sessionId) {

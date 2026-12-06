@@ -1,0 +1,87 @@
+#include "http/BillingDiscovery.h"
+#include <cassert>
+#include <iostream>
+#include <thread>
+#include <atomic>
+using namespace dvbstreamer5::billing;
+static Request request(const char* target,bh::verb method=bh::verb::get){
+    Request r{method,target,11};return r;
+}
+static Json::Value body(const Response& r){Json::Value v;assert(parse(r.body(),v));return v;}
+int main(){
+    char tmp[]="/tmp/billing-v670-XXXXXX";assert(::mkdtemp(tmp));
+    std::filesystem::path dir(tmp);
+    Json::Value config(Json::objectValue);
+    config["streams"]=Json::Value(Json::arrayValue);
+    config["password"]="SECRET";
+    for(const auto* id:{"stream-b","stream-a"}){
+        Json::Value s(Json::objectValue);s["id"]=id;s["name"]="Channel";s["tvg_id"]="tv.example";
+        s["input_uri"]="srt://secret";s["srt_input_passphrase"]="SECRET";s["output_type"]="hls";
+        s["stream_auth_mode"]="on";config["streams"].append(s);
+    }
+    assert(persist(dir/"dvbstreamer5-config.json",config));
+    Module m(dir);
+    unsigned reads=0;
+    auto provider=[&](bool sessions,Snapshot& s){
+        ++reads;s.active={"stream-a"};if(sessions)s.viewers.push_back({"IP-SECRET","stream-a","hls",1,Clock::now()-std::chrono::minutes(1),Clock::now()});
+        return true;
+    };
+    auto r=request("/api/billing/v1/capabilities");
+    assert(m.discover(r,"127.0.0.1",provider).result_int()==404&&reads==0);
+    auto rotate=request("/api/billing-admin/rotate",bh::verb::post);rotate.set("X-Requested-With","DVBStreamer5");
+    assert(m.admin(rotate,"127.0.0.1",false).result_int()==403);
+    auto rr=m.admin(rotate,"127.0.0.1",true);assert(rr.result_int()==200);
+    auto key=body(rr)["api_key"].asString();assert(keys::isLowerHex(key));
+    auto instance=body(rr)["instance_id"].asString();assert(keys::isLowerHex(instance));
+    Json::Value saved;assert(readFile(dir/"billing-discovery.json",8192,saved));
+    assert(json(saved).find(key)==std::string::npos&&saved["key_sha256"].asString()==keys::sha256(key));
+    struct stat st{};assert(::stat((dir/"billing-discovery.json").c_str(),&st)==0&&(st.st_mode&0777)==0600);
+    auto enable=request("/api/billing-admin/save",bh::verb::post);enable.set("X-Requested-With","DVBStreamer5");
+    enable.body()=R"({"enabled":true,"allowed_ips":"127.0.0.1,::1"})";
+    assert(m.admin(enable,"127.0.0.1",true).result_int()==200);
+    assert(m.discover(r,"127.0.0.1",provider).result_int()==401);
+    r.set("X-API-Key",key);r.set("X-Forwarded-For","127.0.0.1");
+    assert(m.discover(r,"192.0.2.1",provider).result_int()==403);
+    assert(body(m.discover(r,"127.0.0.1",provider))["instance_id"].asString()==instance);
+    r.insert("Authorization","Bearer "+key);assert(m.discover(r,"127.0.0.1",provider).result_int()==401);r.erase(bh::field::authorization);
+    r.insert("X-API-Key",key);assert(m.discover(r,"127.0.0.1",provider).result_int()==401);r.erase("X-API-Key");r.set("X-API-Key",key);
+    auto call=[&](const std::string& target,bh::verb verb=bh::verb::get){
+        auto req=request(target.c_str(),verb);req.set("X-API-Key",key);return m.discover(req,"127.0.0.1",provider);
+    };
+    assert(call("/api/billing/v1/channels",bh::verb::post).result_int()==405);
+    assert(call("/api/billing/v1/channels?limit=0").result_int()==400);
+    assert(call("/api/billing/v1/channels?limit=501").result_int()==400);
+    assert(call("/api/billing/v1/channels?limit=1&limit=2").result_int()==400);
+    assert(call("/api/billing/v1/channels?api_key=secret").result_int()==400);
+    assert(call("/api/billing/v1/channels?cursor="+std::string(64,'a')).result_int()==400);
+    auto page=call("/api/billing/v1/channels?limit=1");assert(page.result_int()==200);
+    assert(page.body().find("SECRET")==std::string::npos&&page.body().find("input_uri")==std::string::npos);
+    auto a=body(page);assert(a["channels"].size()==1&&a["channels"][0]["id"]=="stream-a"&&a["channels"][0]["active"].asBool());
+    auto b=body(call("/api/billing/v1/channels?limit=1&cursor="+a["next_cursor"].asString()));
+    assert(b["channels"][0]["id"]=="stream-b"&&b["next_cursor"].isNull());
+    auto sessions=call("/api/billing/v1/sessions");assert(sessions.result_int()==200);
+    assert(sessions.body().find("SECRET")==std::string::npos&&sessions.body().find("IP-SECRET")==std::string::npos);
+    assert(body(sessions)["sessions"][0]["protocol"]=="hls");
+    assert(!keys::inScope("/api/billing/v1/channels","GET"));
+    auto admin=request("/api/billing-admin/settings");auto v=body(m.admin(admin,"127.0.0.1",true));
+    assert(!v.isMember("key_sha256")&&!v.isMember("api_key"));
+    auto rr2=m.admin(rotate,"127.0.0.1",true);assert(rr2.result_int()==200);
+    assert(call("/api/billing/v1/capabilities").result_int()==401);
+    key=body(rr2)["api_key"].asString();assert(body(rr2)["instance_id"].asString()==instance);
+    Module restarted(dir);auto fresh=request("/api/billing/v1/capabilities");fresh.set("X-API-Key",key);
+    assert(body(restarted.discover(fresh,"::1",provider))["instance_id"].asString()==instance);
+    auto second=dir/"other";std::filesystem::create_directory(second);Module other(second);
+    assert(other.discover(fresh,"127.0.0.1",provider).result_int()==404);
+    assert(body(other.admin(rotate,"127.0.0.1",true))["instance_id"].asString()!=instance);
+    bool limited=false;for(int i=0;i<70;++i)if(call("/api/billing/v1/capabilities").result_int()==429)limited=true;
+    assert(limited);
+    auto revoke=request("/api/billing-admin/revoke",bh::verb::post);revoke.set("X-Requested-With","DVBStreamer5");
+    assert(m.admin(revoke,"127.0.0.1",true).result_int()==200);
+    assert(call("/api/billing/v1/capabilities").result_int()==404);
+    // Strictly bounded metadata, no provider when off/denied or for capabilities.
+    const auto start=Clock::now();const auto before=reads;
+    for(int i=0;i<10000;++i)assert(m.discover(fresh,"127.0.0.1",provider).result_int()==404);
+    assert(reads==before);
+    std::cout<<"V670 disabled path 10000 requests: "<<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count()<<" ms\n";
+    std::filesystem::remove_all(dir);std::cout<<"V670 Billing Discovery: PASS\n";
+}

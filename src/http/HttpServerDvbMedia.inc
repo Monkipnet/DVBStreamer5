@@ -790,7 +790,7 @@ bool HttpServer::handleHttpStream(tcp::socket& socket, const std::string& target
 bool HttpServer::serveHlsFile(const tcp::socket& socket, const std::string& target,
                               http::response<http::string_body>& res,
                               std::filesystem::path* directFile,
-                              const std::string& effectiveClientIp, const std::string& clientSoftware) {
+                              const std::string& effectiveClientIp, const std::string& clientSoftware, bool publicViewer) {
     if(directFile)directFile->clear();
     std::string id;
     std::string fileName;
@@ -955,7 +955,7 @@ bool HttpServer::serveHlsFile(const tcp::socket& socket, const std::string& targ
         (segmentExt == ".ts" || segmentExt == ".m4s" ||
          segmentExt == ".mp4" || segmentExt == ".aac");
     if (!endpointError && !clientIp.empty() && mediaDelivered) {
-        streamManager.addStreamSession(id, clientIp, "hls",clientSoftware);
+        streamManager.addStreamSession(id, clientIp, "hls",clientSoftware,publicViewer);
     }
     // V340: a successful media response (not merely a startup playlist)
     // proves HLS playback has reached its first real segment. End the cold

@@ -20,6 +20,7 @@
 #include "http/HttpSecurityPolicy.h"
 #include "http/TlsCertificateModules.h"
 #include "StreamManager.h"
+#include "http/BillingDiscovery.h"
 
 using tcp = boost::asio::ip::tcp;
 namespace http = boost::beast::http;
@@ -100,7 +101,7 @@ private:
                       http::response<http::string_body>& res,
                       std::filesystem::path* directFile = nullptr,
                       const std::string& effectiveClientIp = {},
-                      const std::string& clientSoftware = {});
+                      const std::string& clientSoftware = {}, bool publicViewer = true);
     std::string handleConfigExport(const std::string& body = {});
     std::string handleConfigImport(const std::string& body);
     std::string handleTileClipboardExport(const std::string& kind, const std::string& id);
@@ -145,6 +146,7 @@ private:
     std::chrono::steady_clock::time_point clusterStatusAt_{};
     bool clusterStatusValid_=false;
     StreamManager& streamManager;
+    dvbstreamer5::billing::Module billingDiscovery_;
     mutable std::mutex streamAuthApiKeyMutex_;
     std::string streamAuthApiKeyDigest_;
     std::string streamAuthApiAllowedIps_;

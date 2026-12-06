@@ -58,7 +58,7 @@ bool sendHlsFileZeroCopy(tcp::socket& socket,const std::filesystem::path& path,
 
 HttpServer::HttpServer(boost::asio::io_context& ioc, ConfigManager& cfg, StreamManager& sm)
     : ioContext(ioc), sessionPool(kHttpSessionWorkers), qualityHistoryTimer(ioc),
-      configManager(cfg), streamManager(sm),
+      configManager(cfg), streamManager(sm), billingDiscovery_(cfg.configDirectory()),
       streamAuthApiKeyDigest_(cfg.config.streamAuthApiKeySha256),
       streamAuthApiAllowedIps_(cfg.config.streamAuthApiAllowedIps) {
     trustLocalProxyIp_.store(cfg.config.trustLocalProxyRealIp,std::memory_order_relaxed);
@@ -214,6 +214,17 @@ void HttpServer::handleSession(
         }
         const std::string requestPath(parser.get().target());
         const std::string requestMethod=std::string(parser.get().method_string());
+        // Reserved discovery namespace: independent read-only credential.
+        // Respond from headers, before panel/legacy auth or body allocation.
+        if(dvbstreamer5::billing::discoveryPath(requestPath)){
+            boost::system::error_code ec;
+            auto endpoint=socket.remote_endpoint(ec);
+            auto reply=billingDiscovery_.discover(parser.get(),ec?std::string{}:endpoint.address().to_string(),
+                [this](bool sessions,dvbstreamer5::billing::Snapshot& snapshot){
+                    return streamManager.billingDiscoverySnapshot(sessions,snapshot);
+                });
+            http::write(socket,reply);return;
+        }
         const bool authenticatedHeader =
             isPanelSessionAuthorized(parser.get()) || isAuthorized(parser.get());
         const bool largePrivilegedUpload =
@@ -546,6 +557,12 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
             res.content_length(res.body().size());
             http::write(socket, res);
             return;
+        }
+        if(dvbstreamer5::billing::adminPath(target)){
+            boost::system::error_code ec;auto endpoint=socket.remote_endpoint(ec);
+            auto reply=billingDiscovery_.admin(req,ec?std::string{}:endpoint.address().to_string(),
+                !apiKeyAttempt&&(isAuthorized(req)||isPanelSessionAuthorized(req)));
+            http::write(socket,reply);return;
         }
         // V638: lightweight saved CAM settings, independent of state polling
         // and live backend locks. This route is after panel authentication.
@@ -912,7 +929,7 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                   const std::string internalTarget =
                       "/hls/" + privateHlsId + "/" + privateHlsFile;
                   std::filesystem::path directFile;
-                  if (!serveHlsFile(socket, internalTarget, res, &directFile,clientIpForRequest(socket,req),declaredClientSoftware(req))) {
+                  if (!serveHlsFile(socket, internalTarget, res, &directFile,clientIpForRequest(socket,req),declaredClientSoftware(req),false)) {
                       res.result(http::status::not_found);
                       res.body() = "Private HLS preview media not found";
                   } else if (!directFile.empty()) {
