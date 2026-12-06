@@ -13,6 +13,9 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <memory>
+#include <cstdlib>
+#include <cstdio>
 #include <set>
 #include <string>
 #include <vector>
@@ -244,7 +247,11 @@ public:
     using Provider=std::function<bool(bool,Snapshot&)>;
     explicit Module(std::filesystem::path dir):dir_(std::move(dir)){
         Json::Value v;
-        if(readFile(settingsPath(),8192,v))(void)settings_.load(v);
+        // Never enable from a loose-permission file or a symbolic link.
+        struct stat info{};
+        if(::lstat(settingsPath().c_str(),&info)==0&&S_ISREG(info.st_mode)&&
+           (info.st_mode&077)==0&&readFile(settingsPath(),8192,v))
+            (void)settings_.load(v);
     }
     // Only called on the reserved namespace. No work/allocations for normal
     // packet output; no new threads, timers or outbound Billing requests.
@@ -281,6 +288,7 @@ public:
             if(!refreshCatalog())return error(req,bh::status::service_unavailable,"snapshot_unavailable");
             Snapshot snap;if(!provider(sessions,snap))return error(req,bh::status::service_unavailable,"snapshot_unavailable");
             std::vector<Json::Value> rows;
+            if(snap.active.size()>kMaxRows||snap.viewers.size()>kMaxRows)return error(req,bh::status::service_unavailable,"snapshot_unavailable");
             if(sessions){
                 std::set<std::string> channels;for(const auto& r:catalog_)channels.insert(r["id"].asString());
                 for(const auto& v:snap.viewers){

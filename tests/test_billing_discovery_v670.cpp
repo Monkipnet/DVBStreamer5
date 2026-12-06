@@ -65,6 +65,14 @@ int main(){
     assert(!keys::inScope("/api/billing/v1/channels","GET"));
     auto admin=request("/api/billing-admin/settings");auto v=body(m.admin(admin,"127.0.0.1",true));
     assert(!v.isMember("key_sha256")&&!v.isMember("api_key"));
+    // Concurrent snapshot readers fail fast instead of queuing behind locks.
+    std::atomic<bool> entered{false},release{false};
+    auto slow=[&](bool,Snapshot&){entered=true;while(!release.load())std::this_thread::yield();return true;};
+    auto slowReq=request("/api/billing/v1/channels");slowReq.set("X-API-Key",key);
+    std::thread worker([&]{assert(m.discover(slowReq,"127.0.0.1",slow).result_int()==200);});
+    while(!entered.load())std::this_thread::yield();
+    assert(call("/api/billing/v1/channels").result_int()==503);
+    release=true;worker.join();
     auto rr2=m.admin(rotate,"127.0.0.1",true);assert(rr2.result_int()==200);
     assert(call("/api/billing/v1/capabilities").result_int()==401);
     key=body(rr2)["api_key"].asString();assert(body(rr2)["instance_id"].asString()==instance);
@@ -78,6 +86,20 @@ int main(){
     auto revoke=request("/api/billing-admin/revoke",bh::verb::post);revoke.set("X-Requested-With","DVBStreamer5");
     assert(m.admin(revoke,"127.0.0.1",true).result_int()==200);
     assert(call("/api/billing/v1/capabilities").result_int()==404);
+    // Large metadata fixture: byte/row bounds and valid opaque cursors.
+    std::vector<Json::Value> large;
+    for(unsigned i=0;i<1000;++i){
+        Json::Value row(Json::objectValue);row["id"]="id-"+std::to_string(i);
+        row["name"]=std::string(256,'x');row["tvg_id"]=std::string(128,'t');
+        large.push_back(row);
+    }
+    Page largePage;largePage.limit=500;Json::Value largeReply;
+    assert(paginate(large,"channels","id",key,largePage,largeReply));
+    assert(largeReply["channels"].size()==500&&json(largeReply).size()<=kMaxReply);
+    largePage.cursor=largeReply["next_cursor"].asString();
+    assert(paginate(large,"channels","id",key,largePage,largeReply));
+    assert(largeReply["channels"].size()==500&&largeReply["next_cursor"].isNull());
+    assert(!safeName("https://user:password@server")&&!safeId("../secret"));
     // Strictly bounded metadata, no provider when off/denied or for capabilities.
     const auto start=Clock::now();const auto before=reads;
     for(int i=0;i<10000;++i)assert(m.discover(fresh,"127.0.0.1",provider).result_int()==404);

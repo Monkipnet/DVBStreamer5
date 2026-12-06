@@ -463,6 +463,9 @@ jobs:
             echo 'ERROR: FFmpeg/libavcodec is missing from the executable'; exit 1;
           }
 
+      - name: V670 actual binary Billing API and independent instances
+        run: python3 tests/test_billing_discovery_http_v670.py build-main-ci/DVBStreamer5
+
       - name: Build and run native MPEG-TS/MP4/failover tests
         run: |
           cmake -S tests/media_core -B build-test-media-ci \
