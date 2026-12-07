@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/CbrTsPacer.h"
+#include "media/UdpPsiRepeater.h"
 #include "media/UdpSocket.h"
 
 #include <array>
@@ -628,6 +629,8 @@ private:
             std::uint64_t rateWindowStartNs = 0;
             std::uint64_t rateWindowDatagrams = 0;
             std::uint64_t rateWindowUsefulPackets = 0;
+            mpegts::UdpPsiRepeater psi;
+            auto psiReportAt = std::chrono::steady_clock::now();
 
             while (!stopping_.load(std::memory_order_acquire) &&
                    relayRunning_->load(std::memory_order_acquire)) {
@@ -702,6 +705,18 @@ private:
                     }
                 }
 
+                // PSI occupies only residual NULL slots, after PCR smoothing.
+                psi.process(datagram.data(),datagram.size(),datagram.size(),nowSteady);
+                if (nowSteady-psiReportAt >= std::chrono::seconds(15)) {
+                    psiReportAt=nowSteady;
+                    const auto& s=psi.stats();
+                    if(s.patInserted||s.pmtInserted||s.noRoom)
+                        std::cerr << "NATIVE UDP PSI STATUS stream_id=" << workerId_
+                                  << " output_index=" << outputIndex_ << " mode=cbr"
+                                  << " pat_inserted=" << s.patInserted << " pmt_inserted=" << s.pmtInserted
+                                  << " pat_max_gap_us=" << s.patMaxGapUs << " pmt_max_gap_us=" << s.pmtMaxGapUs
+                                  << " no_room=" << s.noRoom << '\n';
+                }
                 const auto* bytes =
                     reinterpret_cast<const std::uint8_t*>(datagram.data());
                 std::string sendError;

@@ -1,6 +1,7 @@
 #include "media/PcrVbrUdpOutputWorker.h"
 #include "TsCcStageTrace.h"
 #include "media/VbrPeakRatePolicy.h"
+#include "media/UdpPsiRepeater.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -161,6 +162,7 @@ void PcrVbrUdpOutputWorker::run()noexcept{
     std::uint64_t peakThrottled=0,peakDeadlineBypass=0;
     auto lastWireSendAt=Clock::time_point{};
     std::size_t lastWireBytes=0;
+    mpegts::UdpPsiRepeater psi(socket_ && mpegts::UdpPsiRepeater::enabled());
     for(;;){
         std::unique_lock<std::mutex> lock(mutex_);
         cv_.wait(lock,[&]{return stop_||!packets_.empty();});
@@ -188,6 +190,7 @@ void PcrVbrUdpOutputWorker::run()noexcept{
         };
         if(restartClock_){
             started=false;restartClock_=false;
+            psi.invalidate();
             lastWireSendAt={};lastWireBytes=0;
         }
         if(!started){
@@ -232,7 +235,7 @@ void PcrVbrUdpOutputWorker::run()noexcept{
         const auto delta=mediaNs-mediaAnchor;
         auto due=wallAnchor+std::chrono::nanoseconds(delta);
         // Automatic V518 packet-burst shaping is per output. It never
-        // modifies any TS byte, inserts NULLs, or stretches the source-PCR
+        // modifies the source-PCR values, inserts NULLs, or stretches the source-PCR
         // timeline by more than the bounded 80-ms deadline allowance.
         // Time spacing is based on the *previous* datagram's size and
         // actual send time, not on bursty enqueue/producer timestamps.
@@ -260,26 +263,32 @@ void PcrVbrUdpOutputWorker::run()noexcept{
             wallAnchor=now-std::chrono::nanoseconds(delta);
             ++lateResets;
         }
-        std::array<std::uint8_t,7*188> buffer{};
-        const auto count=oldEpoch
+        std::array<Packet,9> buffer{};
+        auto count=oldEpoch
             ? std::min<std::size_t>({7,packets_.size(),
                    static_cast<std::size_t>(
                        preservedEpochs_.front().untilIndex-frontIndex_)})
             : std::min<std::size_t>(7,packets_.size());
         for(std::size_t i=0;i<count;++i){
-            std::memcpy(buffer.data()+i*188,packets_.front().data(),188);
+            buffer[i]=packets_.front();
             packets_.pop_front();++frontIndex_;
         }
         const auto queued=packets_.size();
         const auto dropped=droppedBytes_;
         const auto pendingEpochs=preservedEpochs_.size();
         lock.unlock();
+        // Additional VBR PSI never delays or displaces an original TS packet.
+        // Include all inserted bytes in the peak shaper's next wire interval.
+        count=psi.process(buffer.data(),count,buffer.size(),Clock::now());
+        const auto* wire=reinterpret_cast<const std::uint8_t*>(buffer.data());
         if(ccTraceEnabled)
-            ccWire.inspect(buffer.data(),count*188U);
+            ccWire.inspect(wire,count*188U);
         std::string error;
         // The network socket is always served before any observer work.
         if(socket_){
-            if(!socket_->send(buffer.data(),count*188,error)){
+            const auto first=std::min<std::size_t>(count,7);
+            if(!socket_->send(wire,first*188,error) ||
+               (count>first && !socket_->send(wire+first*188,(count-first)*188,error))){
                 if(onError_)onError_("UDP-VBR PCR sender: "+error);
                 return;
             }
@@ -298,7 +307,7 @@ void PcrVbrUdpOutputWorker::run()noexcept{
                     observerQueuedBytes_-=observerQueue_.front().size();
                     observerQueue_.pop_front();
                 }
-                observerQueue_.emplace_back(buffer.data(),buffer.data()+bytes);
+                observerQueue_.emplace_back(wire,wire+bytes);
                 observerQueuedBytes_+=bytes;
                 observerCondition_.notify_one();
             }
@@ -314,6 +323,10 @@ void PcrVbrUdpOutputWorker::run()noexcept{
                      <<" mode="<<(pcrMode?"source_pcr":"fallback_no_pcr")
                      <<" queue_packets="<<queued
                      <<" pending_pcr_epochs="<<pendingEpochs
+                     <<" psi_pat_inserted="<<psi.stats().patInserted
+                     <<" psi_pmt_inserted="<<psi.stats().pmtInserted
+                     <<" psi_pat_max_gap_us="<<psi.stats().patMaxGapUs
+                     <<" psi_pmt_max_gap_us="<<psi.stats().pmtMaxGapUs
                      <<" late_reanchors="<<lateResets
                      <<" vbr_peak_cap_kbps="<<peakBitsPerSecond_/1000ULL
                      <<" cap_throttled_datagrams="<<peakThrottled

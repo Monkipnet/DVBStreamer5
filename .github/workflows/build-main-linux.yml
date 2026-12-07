@@ -80,6 +80,8 @@ jobs:
           /tmp/observer-clock-v668
       - name: V668 copy CBR PCR qualification and outage recovery
         run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/media_core/test_udp_psi_repeater_v671.cpp -o /tmp/udp-psi-repeater-v671
+          /tmp/udp-psi-repeater-v671
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_pcr_v665.cpp -o /tmp/copy-cbr-pcr-v665
           /tmp/copy-cbr-pcr-v665
       - name: V664 default observer policies and deadline-aware PCR scheduling

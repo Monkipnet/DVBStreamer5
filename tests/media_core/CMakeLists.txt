@@ -203,3 +203,8 @@ add_test(NAME auto_start_recovery_policy COMMAND auto_start_recovery_policy_test
 add_executable(h264_pes_pts_recovery_test test_h264_pes_pts_recovery.cpp)
 target_include_directories(h264_pes_pts_recovery_test PRIVATE ../../src)
 add_test(NAME h264_pes_pts_recovery COMMAND h264_pes_pts_recovery_test)
+
+# V671: output PSI repetition, CBR slot invariance and VBR bounded overhead.
+add_executable(udp_psi_repeater_v671_test test_udp_psi_repeater_v671.cpp)
+target_include_directories(udp_psi_repeater_v671_test PRIVATE ../../src)
+add_test(NAME udp_psi_repeater_v671 COMMAND udp_psi_repeater_v671_test)
