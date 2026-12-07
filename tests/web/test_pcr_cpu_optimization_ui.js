@@ -25,8 +25,9 @@ assert.ok(!server.includes('injectSourcePcrTimelineUi('),
   'the HTTP server must not inject deprecated PCR editor fields');
 for(const retained of [
   'id="streamBitrate"','id="streamCbrStartupMs"',
-  'decodeWisiCbrProfile(existingCbrStream?.target_bitrate).mode',
-  'existingCbrStream?.ip_source_pcr_passthrough === true',
+  'id="streamIpSourceClock"',
+  'resolveIpSourceClockPreference(',
+  'ip_source_pcr_passthrough: ipClock.enabled',
   'existingCbrStream?.dvb_source_pcr_pacing === true'
 ])assert.ok(web.includes(retained),'missing safe persistence: '+retained);
 assert.ok(mux.includes('previous + 1ULL'),
@@ -44,4 +45,31 @@ assert.ok(codec.includes('highComplexity = options_.preset == "quality"'),
   'fast/balanced OpenH264 presets should not unconditionally encode in high complexity');
 assert.ok(pcm.includes('if (input.sampleRate == sampleRate && input.channels == channels)'),
   'PCM identity conversion should avoid floating-point resampling');
-console.log('PASS realtime PCR/CPU and simplified per-tile CBR editor regression policy');
+// V673: executable tests of the UI policy; no DOM or server required.
+const vm=require('node:vm');
+const decodeStart=web.indexOf('function decodeWisiCbrProfile(');
+const decodeEnd=web.indexOf('function streamBitrateMode(',decodeStart);
+const policyStart=web.indexOf('function ipSourceClockEligible(');
+const policyEnd=web.indexOf('function updateOutputHints(',policyStart);
+assert.ok(decodeStart>=0&&decodeEnd>decodeStart&&policyStart>=0&&policyEnd>policyStart);
+const {ipSourceClockEligible:eligible,resolveIpSourceClockPreference:pref,encodeWisiCbrTargetBitrate:encode}=vm.runInNewContext(web.slice(decodeStart,decodeEnd)+web.slice(policyStart,policyEnd)+'\n({ipSourceClockEligible,resolveIpSourceClockPreference,encodeWisiCbrTargetBitrate});');
+assert.ok(eligible('srt://source:8321','caller',false,true,true,false,7500));
+assert.ok(eligible('http://source/live.ts','http-ts',false,true,true,false,7500));
+for(const args of [
+  ['dvb://adapter','auto',false,true,true,false,7500],
+  ['https://source/live.m3u8','auto',false,true,true,false,7500],
+  ['https://source/live','hls',false,true,true,false,7500],
+  ['srt://source','caller',true,true,true,false,7500],
+  ['srt://source','caller',false,false,true,false,7500],
+  ['srt://source','caller',false,true,false,false,7500],
+  ['srt://source','caller',false,true,true,true,7500]
+])assert.equal(eligible(...args),false);
+let p=pref(false,7500000,true,true);
+assert.equal(p.enabled,true);assert.equal(p.mode,'fixed');
+assert.equal(encode(7500,7500000,p.mode,3000),7500000);
+p=pref(true,7500000,true,false);assert.equal(p.enabled,false);
+p=pref(false,7500809,true,false);assert.equal(p.mode,'fixed');
+assert.equal(encode(7500,7500809,p.mode,5000),7500709);
+p=pref(true,7500809,false,false);assert.equal(p.enabled,true);assert.equal(p.mode,'source');
+assert.equal(pref(undefined,undefined,true,false).enabled,false);
+console.log('PASS realtime PCR/CPU and V673 per-tile source clock policy');

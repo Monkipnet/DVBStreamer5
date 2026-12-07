@@ -11724,6 +11724,10 @@ function openStreamForm(stream) {
             <small class="field-help" ${uiBiAttrs('Настройка начального запаса MPEG-TS. Текущие параметры временной шкалы сохраняются.','Initial MPEG-TS reserve. Existing transport clock settings are preserved.') }>${uiBiText('Настройка начального запаса MPEG-TS. Текущие параметры временной шкалы сохраняются.','Initial MPEG-TS reserve. Existing transport clock settings are preserved.')}</small>
             <select id="streamCbrStartupMs" aria-label="CBR startup buffer">${cbrStartupOptions}</select>
           </div>
+          <div class="edit-toggle" id="streamIpSourceClockRow" hidden>
+            <label class="checkbox-inline"><input type="checkbox" id="streamIpSourceClock" ${(stream.ip_source_pcr_passthrough===true||cbrProfile.mode==='source')?'checked':''}/><span data-ui-ru="Сохранять исходный PCR (Source PCR)" data-ui-en="Preserve source PCR (Source PCR)" data-ui-hr="Sačuvaj izvorni PCR (Source PCR)" data-ui-de="Quell-PCR beibehalten (Source PCR)">${streamEcmUiText('Сохранять исходный PCR (Source PCR)','Preserve source PCR (Source PCR)','Sačuvaj izvorni PCR (Source PCR)','Quell-PCR beibehalten (Source PCR)')}</span></label>
+            <small class="field-help" data-ui-ru="Для SRT/HTTP MPEG-TS → UDP CBR без транскодирования. Сохраняет шкалу PCR/PTS/DTS и заданный битрейт. После сохранения перезапустите только эту плитку." data-ui-en="For SRT/HTTP MPEG-TS to UDP CBR without transcoding. Preserves PCR/PTS/DTS and the configured bitrate. After saving, restart only this tile." data-ui-hr="Za SRT/HTTP MPEG-TS u UDP CBR bez transkodiranja. Čuva PCR/PTS/DTS i zadani bitrate. Nakon spremanja ponovno pokrenite samo ovu pločicu." data-ui-de="Für SRT/HTTP MPEG-TS zu UDP CBR ohne Transkodierung. Erhält PCR/PTS/DTS und die eingestellte Bitrate. Nach dem Speichern nur diese Kachel neu starten.">${streamEcmUiText('Для SRT/HTTP MPEG-TS → UDP CBR без транскодирования. Сохраняет шкалу PCR/PTS/DTS и заданный битрейт. После сохранения перезапустите только эту плитку.','For SRT/HTTP MPEG-TS to UDP CBR without transcoding. Preserves PCR/PTS/DTS and the configured bitrate. After saving, restart only this tile.','Za SRT/HTTP MPEG-TS u UDP CBR bez transkodiranja. Čuva PCR/PTS/DTS i zadani bitrate. Nakon spremanja ponovno pokrenite samo ovu pločicu.','Für SRT/HTTP MPEG-TS zu UDP CBR ohne Transkodierung. Erhält PCR/PTS/DTS und die eingestellte Bitrate. Nach dem Speichern nur diese Kachel neu starten.')}</small>
+          </div>
         </div>
         <div class="form-row full edit-section">
           <div class="edit-toggle"><div class="edit-field-title" ${uiBiAttrs('DVB-субтитры','DVB subtitles')}>${uiBiText('DVB-субтитры','DVB subtitles')}</div><small class="field-help" ${subtitleUiTriAttrs('Передавать DVB-субтитры с транскодированием или без; CMAF не поддерживается.','Pass DVB subtitles with or without transcoding; CMAF unsupported.','Prenesi DVB titlove s transkodiranjem ili bez njega; CMAF nije podržan.')}>${subtitleUiTriText('Передавать DVB-субтитры с транскодированием или без; CMAF не поддерживается.','Pass DVB subtitles with or without transcoding; CMAF unsupported.','Prenesi DVB titlove s transkodiranjem ili bez njega; CMAF nije podržan.')}</small><label class="checkbox-inline"><input id="streamDvbSubtitlesEnabled" type="checkbox" ${stream.dvb_subtitles_enabled===true?'checked':''} onchange="updateDvbSubtitleLanguageControls()"/><span ${uiBiAttrs('Включить','Enable')}>${uiBiText('Включить','Enable')}</span></label></div>
@@ -12067,9 +12071,39 @@ function syncUdpCbrModeFromCheckbox() {
   updateOutputHints();
 }
 
-// Legacy editor hooks are retained for callers, but PCR policy is internal
-// and requires no expensive DOM traversal on each edit-keypress.
-function updateIpSourcePcrVisibility() {}
+// V673: only the existing opt-in IP copy/UDP-CBR clock policy is exposed.
+function ipSourceClockEligible(input, inputMode, transcode, cbr, udpCbr, testPattern, bitrate) {
+  const uri=String(input||'').trim().toLowerCase();
+  const rate=Number(bitrate);
+  return /^(srt|https?):\/\//.test(uri) && inputMode!=='hls' &&
+    !/^https?:\/\/.*\.m3u8(?:[?#]|$)/.test(uri) &&
+    !transcode && cbr && udpCbr && !testPattern &&
+    Number.isInteger(rate) && rate>=100 && rate<=100000;
+}
+function updateIpSourcePcrVisibility() {
+  const row=document.getElementById('streamIpSourceClockRow');
+  const control=document.getElementById('streamIpSourceClock');
+  if (!row || !control) return;
+  const eligible=ipSourceClockEligible(
+    document.getElementById('streamInput')?.value,
+    document.getElementById('streamInputMode')?.value,
+    document.getElementById('streamTranscodeEnabled')?.checked===true,
+    document.getElementById('streamCbr')?.checked===true,
+    Array.from(document.querySelectorAll('.output-row [data-output-field="output_type"]')).some(o=>o.value==='udp-cbr'),
+    document.getElementById('streamTestPattern')?.checked===true,
+    document.getElementById('streamBitrate')?.value);
+  row.hidden=!eligible;
+  row.style.display=eligible?'':'none';
+  control.disabled=!eligible;
+}
+function resolveIpSourceClockPreference(saved, rawRate, eligible, checked) {
+  const mode=decodeWisiCbrProfile(rawRate).mode;
+  if (!eligible) return {enabled:saved===true,mode};
+  if (!checked) return {enabled:false,mode:'fixed'};
+  // Keep the existing marker. The checked flag activates the server policy
+  // without changing the carrier, so ordinary saves do not restart the tile.
+  return {enabled:true,mode};
+}
 
 function updateOutputHints() {
   const rows = [...document.querySelectorAll('.output-row')];
@@ -12304,12 +12338,23 @@ function saveStream(id) {
     ? 'auto'
     : selectedSubtitleTrack.split(':')[1];
   const existingCbrStream=(state.streams||[]).find(s=>s.id===id);
+  const ipClockControl=document.getElementById('streamIpSourceClock');
+  const ipClock=resolveIpSourceClockPreference(
+    existingCbrStream?.ip_source_pcr_passthrough,
+    existingCbrStream?.target_bitrate,
+    Boolean(ipClockControl && !ipClockControl.disabled && ipSourceClockEligible(
+      selectedInputUri, selectedInputMode,
+      document.getElementById('streamTranscodeEnabled')?.checked===true,
+      selectedCbr, outputs.some(o=>o.output_type==='udp-cbr'),
+      document.getElementById('streamTestPattern')?.checked===true,
+      document.getElementById('streamBitrate').value)),
+    ipClockControl?.checked===true);
   let encodedCbrBitrate=0;
   try {
     encodedCbrBitrate=encodeWisiCbrTargetBitrate(
       document.getElementById('streamBitrate').value,
       existingCbrStream?.target_bitrate,
-      decodeWisiCbrProfile(existingCbrStream?.target_bitrate).mode,
+      ipClock.mode,
       document.getElementById('streamCbrStartupMs').value);
   } catch(error) {
     uiError(subtitleUiTriText(
@@ -12380,9 +12425,9 @@ function saveStream(id) {
     video_pid: Number(document.getElementById('streamVideoPid').value),
     input_service_id: Number(document.getElementById('streamInputServiceId').value),
     http_ts_input_jitter_enabled: document.getElementById('streamHttpTsJitterEnabled')?.checked === true,
-    // Preserve old per-stream transport policies on unrelated saves. Hidden
-    // legacy flags are not reset merely because the UI no longer exposes them.
-    ip_source_pcr_passthrough: existingCbrStream?.ip_source_pcr_passthrough === true,
+    // Preserve the saved policy for ineligible channels; apply only explicit
+    // per-tile source-clock preferences on eligible IP copy/UDP-CBR channels.
+    ip_source_pcr_passthrough: ipClock.enabled,
     dvb_source_pcr_pacing: existingCbrStream?.dvb_source_pcr_pacing === true,
     service_id: Number(document.getElementById('streamServiceId').value),
     service_name: document.getElementById('streamServiceName').value,
