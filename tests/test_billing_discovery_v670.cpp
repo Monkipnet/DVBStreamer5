@@ -95,10 +95,23 @@ int main(){
     auto existing=body(other.admin(activate,"127.0.0.1",true));
     assert(existing["enabled"].asBool()&&!existing.isMember("api_key"));
     auto third=dir/"third";std::filesystem::create_directory(third);Module brandNew(third);
-    auto activated=body(brandNew.admin(activate,"127.0.0.1",true));
+    // V674: authorized LAN panel management; discovery stays loopback only.
+    assert(localAdminPeer("10.1.2.3")&&localAdminPeer("172.16.1.2")&&
+           localAdminPeer("172.31.255.254")&&localAdminPeer("fd00::2"));
+    assert(!localAdminPeer("172.15.1.2")&&!localAdminPeer("172.32.1.2")&&
+           !localAdminPeer("172.10.0.1")&&!localAdminPeer("8.8.8.8")&&
+           !localAdminPeer("")&&!localAdminPeer("::"));
+    assert(brandNew.admin(activate,"192.168.100.14",false).result_int()==403);
+    auto noHeader=activate;noHeader.erase("X-Requested-With");
+    assert(brandNew.admin(noHeader,"192.168.100.14",true).result_int()==403);
+    auto apiAdmin=activate;apiAdmin.set("X-API-Key",key);
+    assert(brandNew.admin(apiAdmin,"192.168.100.14",true).result_int()==403);
+    assert(brandNew.admin(admin,"192.168.100.14",true).result_int()==200);
+    auto activated=body(brandNew.admin(activate,"192.168.100.14",true));
     assert(activated["enabled"].asBool()&&keys::isLowerHex(activated["api_key"].asString()));
     auto newReq=request("/api/billing/v1/capabilities");
     newReq.set("X-API-Key",activated["api_key"].asString());
+    assert(brandNew.discover(newReq,"192.168.100.14",provider).result_int()==403);
     assert(brandNew.discover(newReq,"127.0.0.1",provider).result_int()==200);
     Module thirdRestart(third);
     assert(thirdRestart.discover(newReq,"127.0.0.1",provider).result_int()==200);

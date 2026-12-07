@@ -185,6 +185,21 @@ inline bool loopback(const std::string& peer) {
     boost::system::error_code ec;auto a=boost::asio::ip::make_address(keys::normalizedAddress(peer),ec);
     return !ec&&a.is_loopback();
 }
+// Administrative panel access is limited to authenticated local/private peers.
+// This does not expand the machine-to-machine discovery allowlist.
+inline bool localAdminPeer(const std::string& peer) {
+    boost::system::error_code ec;
+    const auto a=boost::asio::ip::make_address(keys::normalizedAddress(peer),ec);
+    if(ec)return false;
+    if(a.is_loopback())return true;
+    if(a.is_v4()){
+        const auto b=a.to_v4().to_bytes();
+        return b[0]==10||(b[0]==172&&b[1]>=16&&b[1]<=31)||
+               (b[0]==192&&b[1]==168);
+    }
+    const auto b=a.to_v6().to_bytes();
+    return (b[0]&0xfe)==0xfc; // IPv6 unique-local fc00::/7
+}
 inline std::string credential(const Request& req) {
     if(req.count("X-API-Key")>1||req.count(bh::field::authorization)>1||
        req.count(bh::field::cookie)>0)return {};
@@ -317,7 +332,7 @@ public:
     }
     // Caller must apply existing authenticated panel + CSRF policy first.
     Response admin(const Request& req,const std::string& peer,bool panel) {
-        if(!panel||!loopback(peer)||req.count("X-API-Key"))
+        if(!panel||!localAdminPeer(peer)||req.count("X-API-Key"))
             return error(req,bh::status::forbidden,"admin_required");
         std::unique_lock<std::mutex> lock(mutex_,std::try_to_lock);
         if(!lock)return error(req,bh::status::service_unavailable,"snapshot_unavailable");
