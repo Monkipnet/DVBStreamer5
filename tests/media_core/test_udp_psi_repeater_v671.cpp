@@ -53,6 +53,23 @@ int main(){
     check(a[0]==null&&a[1]==null,"no stale media repetition");
     a[0]=media;a[1]=null;r.process(a,2,2,t+5s);
     check(!r.ready()&&a[1]==null,"source table expiration");
+    // V672: one scarce NULL slot must serve the oldest table, not always PAT.
+    UdpPsiRepeater fair(true);
+    a[0]=pat();a[1]=pmt();a[2]=media;
+    fair.process(a,3,3,t);
+    for(int i=1;i<=8;++i){
+        a[0]=media;a[1]=null;
+        fair.process(a,2,2,t+i*40ms);
+        check(a[0]==media,"V672 media unchanged");
+        const auto expected=i%2?0U:1000U;
+        check((((a[1][1]&31U)<<8U)|a[1][2])==expected,"V672 oldest table first");
+    }
+    check(fair.stats().patInserted==4&&fair.stats().pmtInserted==4,"V672 fair slots");
+    check(fair.stats().patMaxGapUs<=80000&&fair.stats().pmtMaxGapUs<=80000,"V672 bounded fixture gaps");
+    UdpPsiRepeater reserved(true);
+    a[0]=pat(0,0,3);a[1]=pmt(0,3);a[2]=media;
+    reserved.process(a,3,3,t);
+    check(!reserved.ready(),"reserved PMT PID still rejected");
     UdpPsiRepeater bad(true);
     a[0]=pat();a[1]=pmt();a[1][10]^=1;a[2]=media;
     bad.process(a,3,3,t);check(!bad.ready(),"CRC gate");

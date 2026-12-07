@@ -334,6 +334,20 @@ public:
             next.enabled=flag(data,"enabled");next.allowed=str(data,"allowed_ips");
             if(!Settings::validIps(next.allowed)||(next.enabled&&next.digest.empty()))
                 return error(req,bh::status::bad_request,"invalid_parameters");
+        }else if(target=="/api/billing-admin/activate"){
+            Json::Value data;
+            if(!parse(req.body(),data)||!data["allowed_ips"].isString())
+                return error(req,bh::status::bad_request,"invalid_parameters");
+            next.allowed=str(data,"allowed_ips");
+            if(!Settings::validIps(next.allowed))
+                return error(req,bh::status::bad_request,"invalid_parameters");
+            // Never rotate a pre-existing key implicitly.
+            if(next.digest.empty()){
+                raw=keys::generate();next.digest=keys::sha256(raw);
+                if(raw.empty()||next.digest.empty())
+                    return error(req,bh::status::service_unavailable,"rng_unavailable");
+            }
+            next.enabled=true;
         }else if(target=="/api/billing-admin/rotate"){
             raw=keys::generate();next.digest=keys::sha256(raw);
             if(raw.empty()||next.digest.empty())return error(req,bh::status::service_unavailable,"rng_unavailable");

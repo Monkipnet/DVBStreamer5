@@ -17,6 +17,7 @@ class UdpPsiRepeater {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr auto interval = std::chrono::milliseconds(50);
+    static constexpr auto cbrInterval = std::chrono::milliseconds(40);
     static constexpr auto tableTtl = std::chrono::milliseconds(2500);
     static constexpr auto mediaTtl = std::chrono::milliseconds(250);
     static bool enabled() noexcept {
@@ -44,14 +45,17 @@ public:
             (pmt_.valid && now-pmt_.sourceAt > tableTtl)) invalidate();
         for (std::size_t i=0;i<count;++i) observe(packets[i],now);
         if (!ready() || !mediaSeen_ || now-mediaAt_ > mediaTtl) return count;
-        bool patDue = now-pat_.emitAt >= interval;
-        bool pmtDue = now-pmt_.emitAt >= interval;
+        const auto target = capacity==count ? cbrInterval : interval;
+        bool patDue = now-pat_.emitAt >= target;
+        bool pmtDue = now-pmt_.emitAt >= target;
         if (!patDue && !pmtDue) return count;
         // First use existing NULL packets, preserving the physical TS grid.
         for (std::size_t i=0;i<count && (patDue||pmtDue);++i) {
             if (packets[i][0]!=kSyncByte || pid(packets[i])!=kNullPid ||
                 (packets[i][1]&0x80U)) continue;
-            if (patDue) { repeat(pat_,packets[i],now,true); patDue=false; }
+            if (patDue && (!pmtDue || pat_.emitAt <= pmt_.emitAt)) {
+                repeat(pat_,packets[i],now,true); patDue=false;
+            }
             else { repeat(pmt_,packets[i],now,false); pmtDue=false; }
         }
         if (patDue && count<capacity) {

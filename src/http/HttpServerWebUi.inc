@@ -1222,10 +1222,16 @@ html:not([data-dashboard-theme="light"]) .cesbo-tile-menu-popup button[data-stre
 <summary data-ui-ru="Администрирование" data-ui-en="Administration" data-ui-hr="Administracija">Администрирование</summary>
 <div class="system-submenu-list">
 <button class="system-menu-item" onclick="openConfigTransferModal();closeSystemMenu()" data-ui-ru="Конфигурация" data-ui-en="Configuration" data-ui-hr="Konfiguracija">Конфигурация</button>
-<button class="system-menu-item" onclick="openBillingDiscoveryModal();closeSystemMenu()" data-ui-ru="Billing Discovery API" data-ui-en="Billing Discovery API" data-ui-hr="Billing Discovery API" data-ui-de="Billing Discovery API">Billing Discovery API</button>
+
 <button class="system-menu-item" onclick="openTileViewModal();closeSystemMenu()" data-ui-ru="Вид плиток" data-ui-en="Tile display" data-ui-hr="Prikaz pločica" data-ui-de="Kachelansicht">Вид плиток</button>
 <button class="system-menu-item" id="dashboardThemeButton" onclick="toggleDashboardTheme()" aria-pressed="false" data-ui-ru="Светлая тема" data-ui-en="Light theme" data-ui-hr="Svijetla tema">Светлая тема</button>
 <button class="system-menu-item" onclick="openAboutModal();closeSystemMenu()" data-i18n="about">About</button>
+</div>
+</details>
+<details class="system-submenu">
+<summary data-ui-ru="Дополнительные модули" data-ui-en="Additional modules" data-ui-hr="Dodatni moduli" data-ui-de="Zusatzmodule">Дополнительные модули</summary>
+<div class="system-submenu-list">
+<button class="system-menu-item" onclick="openBillingDiscoveryModal();closeSystemMenu()" data-ui-ru="Биллинг (Billing)" data-ui-en="Billing" data-ui-hr="Naplata (Billing)" data-ui-de="Abrechnung (Billing)">Billing</button>
 </div>
 </details>
 <div class="system-menu-root-actions">
@@ -9224,8 +9230,8 @@ async function openBillingDiscoveryModal(){
   const fail=()=>label('Настройки недоступны. Используйте защищённый туннель или локальный HTTPS-прокси.','Settings unavailable. Use a secure tunnel or local HTTPS proxy.','Postavke nisu dostupne. Koristite sigurni tunel ili lokalni HTTPS proxy.','Einstellungen nicht verfügbar. Sicheren Tunnel oder lokalen HTTPS-Proxy verwenden.');
   try{
     const data=await fetchJson('/api/billing-admin/settings',{},5000);
-    openModal('<h2>Billing Discovery API</h2><p>'+label('Независимый API только для чтения. По умолчанию отключён. Доступ только через loopback и защищённый туннель.','Independent read-only API. Off by default. Access via loopback and secure tunnel only.','Neovisni API samo za čitanje. Zadano isključen. Pristup samo preko loopbacka i sigurnog tunela.','Unabhängige Nur-Lese-API. Standardmäßig aus. Zugriff nur über Loopback und sicheren Tunnel.')+'</p>'+
-      '<div class="form-grid full"><div class="form-row"><label><input id="billingEnabled" type="checkbox" '+(data.enabled?'checked':'')+'> '+label('Включить','Enable','Omogući','Aktivieren')+'</label></div>'+
+    openModal('<h2>DVBStreamer5 Billing</h2><p>'+label('Независимый API только для чтения. По умолчанию отключён. Доступ только через loopback и защищённый туннель.','Independent read-only API. Off by default. Access via loopback and secure tunnel only.','Neovisni API samo za čitanje. Zadano isključen. Pristup samo preko loopbacka i sigurnog tunela.','Unabhängige Nur-Lese-API. Standardmäßig aus. Zugriff nur über Loopback und sicheren Tunnel.')+'</p>'+
+      '<div class="form-grid full"><div class="form-row"><label><input id="billingEnabled" type="checkbox" '+(data.enabled?'checked':'')+'> '+label('Активировать модуль Billing','Enable Billing module','Aktiviraj modul Billing','Billing-Modul aktivieren')+'</label></div>'+
       '<div class="form-row"><label>'+label('Разрешённые IP (loopback)','Allowed IPs (loopback)','Dopuštene IP adrese (loopback)','Erlaubte IP-Adressen (Loopback)')+'</label><input id="billingIps" maxlength="1024" value="'+escapeHtmlValue(data.allowed_ips)+'"></div>'+
       '<div class="form-row"><label>'+label('Ключ','Key','Ključ','Schlüssel')+'</label><span>'+ (data.key_configured?label('Настроен','Configured','Postavljen','Konfiguriert'):label('Не настроен','Not configured','Nije postavljen','Nicht konfiguriert'))+'</span></div>'+
       '<div class="form-row"><label>'+label('ID экземпляра','Instance ID','ID instance','Instanz-ID')+'</label><span style="overflow-wrap:anywhere">'+escapeHtmlValue(data.instance_id||'—')+'</span></div></div>'+
@@ -9240,7 +9246,12 @@ async function openBillingDiscoveryModal(){
         await openBillingDiscoveryModal();
       }catch(_){nativeUiAlert(fail());}
     };
-    document.getElementById('billingSave').onclick=()=>post('save',{enabled:document.getElementById('billingEnabled').checked,allowed_ips:document.getElementById('billingIps').value});
+    document.getElementById('billingSave').onclick=()=>{
+      const enabled=document.getElementById('billingEnabled').checked;
+      const allowed_ips=document.getElementById('billingIps').value;
+      if(enabled&&!data.key_configured)post('activate',{allowed_ips});
+      else post('save',{enabled,allowed_ips});
+    };
     document.getElementById('billingRotate').onclick=()=>{if(nativeUiConfirm(label('Сменить ключ? Старый ключ перестанет работать.','Rotate key? The old key stops working.','Promijeniti ključ? Stari ključ prestaje raditi.','Schlüssel wechseln? Der alte Schlüssel wird ungültig.')))post('rotate');};
     document.getElementById('billingRevoke').onclick=()=>{if(nativeUiConfirm(label('Отозвать ключ и отключить API?','Revoke key and disable API?','Opozvati ključ i isključiti API?','Schlüssel widerrufen und API deaktivieren?')))post('revoke');};
   }catch(_){nativeUiAlert(fail());}
