@@ -17,6 +17,8 @@ int main(){
     assert(maxRequestBodyBytes("/api/state","GET")==16U*1024U);
     assert(maxRequestBodyBytes("/api/graphics/save","POST",false)==4096U);
     assert(maxRequestBodyBytes("/api/graphics/save","POST",true)==1024U*1024U);
+    assert(maxRequestBodyBytes("/api/graphics/import-gif","POST",false)==4096U);
+    assert(maxRequestBodyBytes("/api/graphics/import-gif","POST",true)==4U*1024U*1024U);
     assert(maxRequestBodyBytes("/api/panel/login","POST")==4096U);
     assert(maxRequestBodyBytes("/api/save-config","POST")==1024U*1024U);
     assert(maxRequestBodyBytes("/api/config/import","POST")==4096U);

@@ -4,6 +4,7 @@
 // Keep the include order synchronized with src/http/README.md.
 #include "media/NativeTickerOverlay.h"
 #include "media/BroadcastGraphics.h"
+#include "media/BroadcastGif.h"
 #include "EpgUdpOutput.h"
 #include "http/HttpServerCommon.inc"
 #include "http/HttpServerTickerImport.inc"

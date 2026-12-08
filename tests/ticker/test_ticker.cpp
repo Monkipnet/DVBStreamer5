@@ -1,5 +1,6 @@
 #include "media/NativeTickerOverlay.h"
 #include "media/BroadcastGraphics.h"
+#include "media/BroadcastGif.h"
 #include <cstdlib>
 #include <cstdint>
 #include <iostream>
@@ -14,6 +15,28 @@ static void require(bool condition, const char* description) {
 
 int main() {
     using dvbstreamer5::media::ticker::TickerOverlay;
+    {
+        using namespace dvbstreamer5::media::graphics;
+        // A complete two-frame 1x1 GIF, black then white, 50/120 ms.
+        const unsigned char data[]={
+            'G','I','F','8','9','a',1,0,1,0,0x80,0,0,0,0,0,255,255,255,
+            0x21,0xf9,4,0,5,0,0,0,
+            0x2c,0,0,0,0,1,0,1,0,0,2,2,0x44,0x01,0,
+            0x21,0xf9,4,0,12,0,0,0,
+            0x2c,0,0,0,0,1,0,1,0,0,2,2,0x4c,0x01,0,0x3b
+        };
+        const std::string raw(reinterpret_cast<const char*>(data),sizeof data);
+        auto decoded=gif::decode(raw);
+        require(decoded["width"].asInt()==1&&decoded["height"].asInt()==1,"GIF dimensions");
+        require(decoded["frames"].size()==2,"GIF frame count");
+        require(decoded["frames"][0]["rgba"].asString()=="AAAA/w=="&&
+                decoded["frames"][1]["rgba"].asString()=="/////w==","GIF colors");
+        require(decoded["frames"][0]["ms"].asInt()==50&&decoded["frames"][1]["ms"].asInt()==120,"GIF delays");
+        bool rejected=false;try{gif::decode(raw.substr(0,raw.size()-1));}catch(const std::exception&){rejected=true;}
+        require(rejected,"truncated GIF rejected");
+        rejected=false;try{gif::decode("not a GIF");}catch(const std::exception&){rejected=true;}
+        require(rejected,"non GIF rejected");
+    }
     {
         using namespace dvbstreamer5::media::graphics;
         Json::Value item(Json::objectValue);

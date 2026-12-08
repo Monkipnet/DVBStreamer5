@@ -49,6 +49,7 @@ inline std::size_t maxRequestBodyBytes(const std::string& target,
     if(target=="/api/tile-clipboard/paste")return panelAuthenticated?128U*1024U:4096U;
     if(target=="/api/tickers/import-docx")return panelAuthenticated?3U*1024U*1024U:4096U;
     if(target=="/api/graphics/save")return panelAuthenticated?1024U*1024U:4096U;
+    if(target=="/api/graphics/import-gif")return panelAuthenticated?4U*1024U*1024U:4096U;
     return 1024U*1024U;
 }
 inline bool validSameOrigin(const std::string& origin,

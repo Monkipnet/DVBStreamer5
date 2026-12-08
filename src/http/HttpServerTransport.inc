@@ -233,7 +233,8 @@ void HttpServer::handleSession(
              requestPath=="/api/config/import" ||
              requestPath=="/api/tile-clipboard/paste" ||
              requestPath=="/api/tickers/import-docx" ||
-             requestPath=="/api/graphics/save");
+             requestPath=="/api/graphics/save" ||
+             requestPath=="/api/graphics/import-gif");
         // Rate-limit Basic Auth attempts even when a large upload is
         // rejected before its body is read.
         if(largePrivilegedUpload){
@@ -1953,6 +1954,23 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;
                 res.body() = Json::writeString(writer,response);
+            } else if (target == "/api/graphics/import-gif") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value reply(Json::objectValue);
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                   req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                }else{
+                    try{
+                        reply=dvbstreamer5::media::graphics::gif::decode(req.body());
+                        reply["result"]="ok";
+                    }catch(const std::exception& e){
+                        res.result(http::status::bad_request);reply["error"]=e.what();
+                    }
+                }
+                Json::StreamWriterBuilder writer;writer["indentation"]="";
+                res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/graphics/save") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");

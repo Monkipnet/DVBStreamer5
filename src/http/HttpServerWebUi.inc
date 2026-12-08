@@ -1149,6 +1149,29 @@ html:not([data-dashboard-theme="light"]) .cesbo-tile-menu-popup button:focus-vis
 html:not([data-dashboard-theme="light"]) .cesbo-tile-menu-popup button[data-stream-action="delete"]{
   color:#ff989e;
 }
+
+.modal-content.graphics-modal{width:min(940px,100%);padding:12px 16px;font-size:12px}
+.graphics-modal h2{font-size:16px;margin:0 0 10px}
+.graphics-modal .graphics-top{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding-right:24px}
+.graphics-modal .graphics-top select{flex:1;min-width:0}
+.graphics-modal .graphics-layout{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(230px,1fr);gap:12px;align-items:start}
+.graphics-modal .graphics-options{display:grid;gap:8px}
+.graphics-modal :is(input,select,button,summary,label,small,p){font-size:11px!important}
+.graphics-modal :is(input:not([type=checkbox]),select){padding:5px 7px;min-height:28px;width:100%;box-sizing:border-box}
+.graphics-modal .graphics-region-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:6px 0}
+.graphics-modal .graphics-region-fields label{display:grid;gap:3px;min-width:0}
+.graphics-modal .graphics-options details{padding:8px;min-width:0}
+.graphics-modal .graphics-options summary{font-weight:700;cursor:pointer;margin-bottom:6px}
+.graphics-modal .graphics-options label{display:block;margin:5px 0}
+.graphics-modal .graphics-options .checkbox-inline{display:flex;gap:6px;align-items:center}
+.graphics-modal .graphics-preview-tools{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.graphics-modal .graphics-preview-tools button{flex:1;min-width:100px;padding:5px}
+.graphics-modal .graphics-preview-tools button[aria-pressed=true]{border-color:#7dd1ff;background:#173c58;color:#fff}
+.graphics-modal #graphicsPreview{width:100%;height:auto;display:block;border:1px solid #40536b;background:#111923;touch-action:none;user-select:none;box-sizing:border-box}
+.graphics-modal .graphics-note{display:block;font-size:11px;line-height:1.4;opacity:.85;margin:6px 0}
+.graphics-modal .modal-actions{margin-top:10px}
+.graphics-modal #graphicsStatus{overflow-wrap:anywhere;font-size:11px;min-height:15px}
+@media(max-width:690px){.graphics-modal .graphics-layout{grid-template-columns:1fr}.graphics-modal .graphics-top{flex-wrap:wrap}}
 </style>
 </head>
 <body>
@@ -13441,39 +13464,114 @@ function graphicsRender(){
   const g=graphicsEditor,l=graphicsText;
   if(!g)return;
   g.entry=JSON.parse(JSON.stringify(g.data.entries.find(e=>e.stream_id===g.id)||graphicsDefault(g.id)));
-  const e=g.entry;
-  const esc=escapeHtmlValue;
-  const title=l('Графика вещания','Broadcast graphics','Grafika emitiranja','Sendegrafik');
-  const fields=(prefix,r)=>'<div class="form-grid">'+graphicsRectFields(prefix,r)+'</div>';
-  openModal('<h2>'+title+'</h2><div class="form-row"><label>'+l('Канал','Channel','Kanal','Kanal')+
-    '</label><select id="graphicsStream">'+g.data.streams.map(s=>'<option value="'+esc(s.id)+'" '+(s.id===g.id?'selected':'')+'>'+esc(s.name||s.id)+'</option>').join('')+'</select></div>'+
-    '<canvas id="graphicsPreview" width="480" height="270" style="display:block;width:100%;max-width:480px;background:#111923;border:1px solid #40536b;margin:8px auto"></canvas>'+
-    '<small>'+l('Схема размещения, не живое видео. Координаты в процентах от кадра.','Layout preview, not live video. Coordinates are frame percentages.','Prikaz položaja, ne video uživo. Koordinate su postoci kadra.','Positionsvorschau, kein Livevideo. Koordinaten in Bildprozent.')+'</small>'+
-    '<details class="edit-section" '+(g.mode==='remove'?'open':'')+'><summary>'+l('Удаление исходного логотипа','Remove source logo','Ukloni izvorni logotip','Quelllogo entfernen')+'</summary>'+
-    '<label class="checkbox-inline"><input id="graphicsRemove" type="checkbox" '+(e.remove_enabled?'checked':'')+'>'+l('Включить маскировку области','Enable region masking','Uključi maskiranje područja','Bereich maskieren')+'</label>'+
-    fields('graphicsR',e.remove_rect)+'<small>'+l('Интерполяция по краям области; скрытые детали не восстанавливаются.','Interpolate from region edges; hidden details cannot be recovered.','Interpolacija s rubova; skriveni detalji se ne obnavljaju.','Interpolation vom Rand; verdeckte Details werden nicht rekonstruiert.')+'</small></details>'+
-    '<details class="edit-section" '+(g.mode!=='remove'?'open':'')+'><summary>'+l('Наложение логотипа','Logo overlay','Prekrivanje logotipom','Logo einblenden')+'</summary>'+
+  g.selected=g.mode==='remove'?'R':'L';g.drag=null;
+  const e=g.entry,esc=escapeHtmlValue;
+  const fields=(p,r)=>'<div class="graphics-region-fields">'+graphicsRectFields(p,r)+'</div>';
+  const logo=l('Новый логотип','New logo','Novi logotip','Neues Logo');
+  const remove=l('Удаляемая область','Removal region','Područje uklanjanja','Entfernungsbereich');
+  openModal('<h2>'+l('Графика вещания','Broadcast graphics','Grafika emitiranja','Sendegrafik')+'</h2>'+
+    '<div class="graphics-top"><label for="graphicsStream">'+l('Канал','Channel','Kanal','Kanal')+'</label><select id="graphicsStream">'+
+    g.data.streams.map(s=>'<option value="'+esc(s.id)+'" '+(s.id===g.id?'selected':'')+'>'+esc(s.name||s.id)+'</option>').join('')+'</select></div>'+
+    '<div class="graphics-layout"><div><div class="graphics-preview-tools">'+
+    '<button type="button" class="button-secondary" id="graphicsSelectL" aria-pressed="false">'+logo+'</button>'+
+    '<button type="button" class="button-secondary" id="graphicsSelectR" aria-pressed="false">'+remove+'</button></div>'+
+    '<canvas id="graphicsPreview" width="640" height="360"></canvas>'+
+    '<small class="graphics-note">'+l('Выберите область. Перетащите её мышью; тяните за углы для изменения размера. Синий — логотип, красный — маска. Это схема, не живое видео.','Select a region. Drag to move; drag the corners to resize. Blue: logo, red: mask. Layout preview, not live video.','Odaberite područje. Povucite za pomicanje, kutove za promjenu veličine. Plavo: logo, crveno: maska. Shema, ne video uživo.','Bereich auswählen. Ziehen zum Verschieben, Ecken zum Skalieren. Blau: Logo, rot: Maske. Schema, kein Livevideo.')+'</small>'+
+    '<small class="graphics-note">'+l('Координаты и размер — в процентах кадра.','Position and size are percentages of the frame.','Položaj i veličina su postoci kadra.','Position und Größe in Bildprozent.')+'</small></div>'+
+    '<div class="graphics-options"><details class="edit-section" id="graphicsLogoPanel" '+(g.mode!=='remove'?'open':'')+'><summary>'+logo+'</summary>'+
     '<label class="checkbox-inline"><input id="graphicsLogo" type="checkbox" '+(e.logo_enabled?'checked':'')+'>'+l('Включить логотип','Enable logo','Uključi logotip','Logo aktivieren')+'</label>'+
-    '<label>'+l('PNG/JPEG, GIF или последовательность PNG (выбор нескольких файлов)','PNG/JPEG, GIF or PNG sequence (select multiple files)','PNG/JPEG, GIF ili PNG niz (više datoteka)','PNG/JPEG, GIF oder PNG-Sequenz (mehrere Dateien)')+'</label>'+
-    '<input id="graphicsFiles" type="file" multiple accept="image/png,image/jpeg,image/gif,.png,.jpg,.jpeg,.gif">'+
-    '<label>'+l('Интервал кадров последовательности, мс','Sequence frame duration, ms','Trajanje kadra niza, ms','Bilddauer der Sequenz, ms')+'<input id="graphicsFrameMs" type="number" min="20" max="10000" value="100"></label>'+
-    '<div id="graphicsFileStatus"></div>'+fields('graphicsL',e.logo_rect)+
+    '<label>'+l('Загрузить PNG / JPEG / GIF или кадры PNG','Upload PNG / JPEG / GIF or PNG frames','Učitaj PNG / JPEG / GIF ili PNG kadrove','PNG / JPEG / GIF oder PNG-Bilder laden')+
+    '<input id="graphicsFiles" type="file" multiple accept="image/png,image/jpeg,image/gif,.png,.jpg,.jpeg,.gif"></label>'+
+    '<div id="graphicsFileStatus" class="graphics-note"></div>'+
+    '<label>'+l('Интервал PNG-кадров, мс','PNG frame duration, ms','Trajanje PNG kadra, ms','PNG-Bilddauer, ms')+'<input id="graphicsFrameMs" type="number" min="20" max="10000" value="100"></label>'+
+    fields('graphicsL',e.logo_rect)+
     '<label>'+l('Непрозрачность %','Opacity %','Neprozirnost %','Deckkraft %')+'<input id="graphicsOpacity" type="number" min="0" max="100" value="'+e.opacity+'"></label>'+
-    '<button type="button" class="button-secondary" id="graphicsClear">'+l('Удалить загруженный логотип','Clear uploaded logo','Ukloni učitani logotip','Geladenes Logo löschen')+'</button></details>'+
-    '<p>'+l('До 60 кадров и 512 КиБ распакованных RGBA на канал. GIF требует браузер с ImageDecoder (обычно HTTPS); иначе используйте PNG-кадры.','Up to 60 frames and 512 KiB decoded RGBA per channel. GIF requires ImageDecoder support (usually HTTPS); use PNG frames otherwise.','Do 60 kadrova i 512 KiB RGBA po kanalu. GIF zahtijeva ImageDecoder (obično HTTPS); inače koristite PNG kadrove.','Bis 60 Bilder und 512 KiB RGBA je Kanal. GIF benötigt ImageDecoder (meist HTTPS); sonst PNG-Bilder verwenden.')+'</p>'+
-    '<p>'+l('Нужно видеотранскодирование. Для zero-copy возможна смена пути декодирования и короткая пауза; при необходимости перезапустите только канал.','Video transcoding required. Zero-copy may switch decoding paths and briefly pause; restart only the channel if needed.','Potrebno video transkodiranje. Zero-copy može promijeniti dekodiranje i kratko zastati; po potrebi ponovno pokrenite kanal.','Videotranscodierung nötig. Zero-Copy kann den Decoderpfad wechseln und kurz pausieren; bei Bedarf nur den Kanal neu starten.')+'</p>'+
+    '<button type="button" class="button-secondary" id="graphicsClear">'+l('Удалить файл','Clear logo file','Ukloni datoteku','Datei löschen')+'</button></details>'+
+    '<details class="edit-section" id="graphicsRemovePanel" '+(g.mode==='remove'?'open':'')+'><summary>'+remove+'</summary>'+
+    '<label class="checkbox-inline"><input id="graphicsRemove" type="checkbox" '+(e.remove_enabled?'checked':'')+'>'+l('Включить маску','Enable mask','Uključi masku','Maske aktivieren')+'</label>'+
+    fields('graphicsR',e.remove_rect)+'<small>'+l('Маскировка по краям; скрытые детали не восстанавливаются.','Edge interpolation; hidden detail is not recovered.','Interpolacija rubova; skriveni detalji se ne obnavljaju.','Randinterpolation; verdeckte Details werden nicht rekonstruiert.')+'</small></details>'+
+    '<small class="graphics-note">'+l('GIF: серверный импорт по HTTP/HTTPS, до 4 МиБ и 60 кадров; до 512 КиБ RGBA после масштабирования.','GIF: server import over HTTP/HTTPS, up to 4 MiB and 60 frames; 512 KiB RGBA after scaling.','GIF: uvoz na poslužitelju preko HTTP/HTTPS, do 4 MiB i 60 kadrova; 512 KiB RGBA nakon skaliranja.','GIF: Serverimport per HTTP/HTTPS, bis 4 MiB und 60 Bilder; 512 KiB RGBA nach Skalierung.')+'</small></div></div>'+
+    '<small class="graphics-note">'+l('Требуется видеотранскодирование. При zero-copy возможна короткая пауза или необходимость перезапустить канал.','Video transcoding required. Zero-copy may briefly pause or require a channel restart.','Potrebno video transkodiranje. Zero-copy može kratko zastati ili tražiti ponovno pokretanje kanala.','Videotranscodierung nötig. Zero-Copy kann kurz pausieren oder einen Kanalneustart erfordern.')+'</small>'+
     '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-primary" id="graphicsSave">'+t('save')+'</button></div><div id="graphicsStatus" aria-live="polite"></div>');
+  document.getElementById('modalContent').classList.add('graphics-modal');
   const el=id=>document.getElementById(id);
   el('graphicsStream').onchange=()=>{if(!g.busy){g.id=el('graphicsStream').value;graphicsRender();}};
   for(const id of ['graphicsRemove','graphicsLogo','graphicsOpacity',...['graphicsR','graphicsL'].flatMap(p=>['x','y','w','h'].map(k=>p+k))])
     el(id).addEventListener('input',graphicsPreview);
+  for(const k of ['L','R']){
+    el('graphicsSelect'+k).onclick=()=>graphicsSelectRegion(k);
+    for(const q of ['x','y','w','h'])el('graphics'+k+q).addEventListener('change',()=>graphicsWriteRect('graphics'+k,graphicsReadRect('graphics'+k)));
+  }
   el('graphicsFiles').onchange=()=>graphicsImport(Array.from(el('graphicsFiles').files||[]));
   el('graphicsClear').onclick=()=>{if(!g.busy){g.entry.frames=[];g.entry.width=g.entry.height=0;el('graphicsLogo').checked=false;el('graphicsFiles').value='';graphicsPreview();}};
   el('graphicsSave').onclick=graphicsSave;
-  graphicsPreview();
+  graphicsBindPointer();graphicsSelectRegion(g.selected);
+}
+function graphicsClamp(v,lo,hi){return Math.max(lo,Math.min(hi,Math.round(Number(v)||0)));}
+function graphicsNormalizeRect(r){
+  const w=graphicsClamp(r.w,1,50),h=graphicsClamp(r.h,1,50);
+  return {x:graphicsClamp(r.x,0,100-w),y:graphicsClamp(r.y,0,100-h),w,h};
 }
 function graphicsReadRect(p){
-  const result={};for(const k of ['x','y','w','h'])result[k]=Number(document.getElementById(p+k).value);return result;
+  const r={};for(const k of ['x','y','w','h'])r[k]=Number(document.getElementById(p+k).value);
+  return graphicsNormalizeRect(r);
+}
+function graphicsWriteRect(p,r){
+  r=graphicsNormalizeRect(r);
+  for(const k of ['x','y','w','h'])document.getElementById(p+k).value=r[k];
+  graphicsPreview();
+}
+function graphicsSelectRegion(k){
+  const g=graphicsEditor;if(!g)return;g.selected=k;
+  for(const q of ['L','R'])document.getElementById('graphicsSelect'+q).setAttribute('aria-pressed',String(q===k));
+  document.getElementById(k==='L'?'graphicsLogoPanel':'graphicsRemovePanel').open=true;
+  graphicsPreview();
+}
+function graphicsCorners(r){
+  return [{x:r.x,y:r.y,corner:'nw'},{x:r.x+r.w,y:r.y,corner:'ne'},
+    {x:r.x,y:r.y+r.h,corner:'sw'},{x:r.x+r.w,y:r.y+r.h,corner:'se'}];
+}
+function graphicsHit(p,r,tolX,tolY){
+  for(const q of graphicsCorners(r))if(Math.abs(p.x-q.x)<=tolX&&Math.abs(p.y-q.y)<=tolY)return q.corner;
+  return p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h?'move':'';
+}
+function graphicsDragRect(r,action,dx,dy){
+  if(action==='move')return {x:graphicsClamp(r.x+dx,0,100-r.w),y:graphicsClamp(r.y+dy,0,100-r.h),w:r.w,h:r.h};
+  let x=r.x,y=r.y,right=r.x+r.w,bottom=r.y+r.h;
+  if(action.includes('w'))x=graphicsClamp(x+dx,Math.max(0,right-50),right-1);
+  if(action.includes('e'))right=graphicsClamp(right+dx,x+1,Math.min(100,x+50));
+  if(action.includes('n'))y=graphicsClamp(y+dy,Math.max(0,bottom-50),bottom-1);
+  if(action.includes('s'))bottom=graphicsClamp(bottom+dy,y+1,Math.min(100,y+50));
+  return {x,y,w:right-x,h:bottom-y};
+}
+function graphicsBindPointer(){
+  const g=graphicsEditor,c=document.getElementById('graphicsPreview');
+  const point=e=>{const b=c.getBoundingClientRect();return {x:(e.clientX-b.left)*100/b.width,y:(e.clientY-b.top)*100/b.height};};
+  const hit=e=>{
+    const p=point(e),b=c.getBoundingClientRect(),tolX=9*100/b.width,tolY=9*100/b.height;
+    // Active region first: overlapping logo and mask remain independently selectable.
+    for(const k of [g.selected,g.selected==='L'?'R':'L']){
+      if(k!==g.selected&&!document.getElementById(k==='L'?'graphicsLogo':'graphicsRemove').checked)continue;
+      const r=graphicsReadRect('graphics'+k),action=graphicsHit(p,r,tolX,tolY);
+      if(action)return {k,r,action,p};
+    }
+    return null;
+  };
+  const cursor=a=>a==='move'?'move':(a==='nw'||a==='se'?'nwse-resize':(a?'nesw-resize':'default'));
+  c.onpointerdown=e=>{
+    if(e.button!==0||g.busy)return;
+    const h=hit(e);if(!h)return;
+    e.preventDefault();graphicsSelectRegion(h.k);g.drag={...h,pointer:e.pointerId};
+    c.setPointerCapture(e.pointerId);c.style.cursor=cursor(h.action);
+  };
+  c.onpointermove=e=>{
+    const d=g.drag;
+    if(!d){const h=hit(e);c.style.cursor=cursor(h?.action);return;}
+    if(e.pointerId!==d.pointer)return;
+    const p=point(e);graphicsWriteRect('graphics'+d.k,graphicsDragRect(d.r,d.action,p.x-d.p.x,p.y-d.p.y));
+  };
+  const done=e=>{if(g.drag&&e.pointerId===g.drag.pointer){g.drag=null;c.style.cursor='default';}};
+  c.onpointerup=done;c.onpointercancel=done;c.onlostpointercapture=done;
 }
 function graphicsPreview(){
   const g=graphicsEditor,c=document.getElementById('graphicsPreview');
@@ -13481,19 +13579,32 @@ function graphicsPreview(){
   const e=g.entry,ctx=c.getContext('2d'),l=graphicsText;
   ctx.clearRect(0,0,c.width,c.height);
   ctx.fillStyle='#263447';ctx.fillRect(0,0,c.width,c.height);
-  const r=graphicsReadRect('graphicsR'),a=graphicsReadRect('graphicsL');
+  ctx.strokeStyle='#3a4b60';ctx.lineWidth=1;
+  for(let i=10;i<100;i+=10){ctx.beginPath();ctx.moveTo(i*c.width/100,0);ctx.lineTo(i*c.width/100,c.height);ctx.moveTo(0,i*c.height/100);ctx.lineTo(c.width,i*c.height/100);ctx.stroke();}
   const p=r=>[r.x*c.width/100,r.y*c.height/100,r.w*c.width/100,r.h*c.height/100];
-  if(document.getElementById('graphicsRemove').checked){ctx.fillStyle='#6b3740';ctx.fillRect(...p(r));ctx.strokeStyle='#ffadad';ctx.strokeRect(...p(r));}
-  if(document.getElementById('graphicsLogo').checked){
-    if(e.frames.length&&e.width&&e.height){
-      const raw=Uint8ClampedArray.from(atob(e.frames[0].rgba),ch=>ch.charCodeAt(0));
-      const tmp=document.createElement('canvas');tmp.width=e.width;tmp.height=e.height;
-      tmp.getContext('2d').putImageData(new ImageData(raw,e.width,e.height),0,0);
-      ctx.globalAlpha=Math.max(0,Math.min(1,Number(document.getElementById('graphicsOpacity').value)/100));
-      ctx.drawImage(tmp,...p(a));ctx.globalAlpha=1;
-    }
-    ctx.strokeStyle='#7dd1ff';ctx.strokeRect(...p(a));
+  const r=graphicsReadRect('graphicsR'),a=graphicsReadRect('graphicsL');
+  const enabledR=document.getElementById('graphicsRemove').checked,enabledL=document.getElementById('graphicsLogo').checked;
+  if(enabledR){ctx.fillStyle='#783c4a';ctx.fillRect(...p(r));}
+  if(enabledL&&e.frames.length&&e.width&&e.height){
+    const raw=Uint8ClampedArray.from(atob(e.frames[0].rgba),ch=>ch.charCodeAt(0));
+    const tmp=document.createElement('canvas');tmp.width=e.width;tmp.height=e.height;
+    tmp.getContext('2d').putImageData(new ImageData(raw,e.width,e.height),0,0);
+    ctx.globalAlpha=graphicsClamp(document.getElementById('graphicsOpacity').value,0,100)/100;
+    ctx.drawImage(tmp,...p(a));ctx.globalAlpha=1;
   }
+  const outline=(k,q,enabled)=>{
+    if(!enabled&&g.selected!==k)return;
+    const active=g.selected===k,color=k==='R'?'#ff8181':'#7dd1ff';
+    ctx.strokeStyle=color;ctx.lineWidth=active?2:1;ctx.setLineDash(enabled?[]:[5,4]);ctx.strokeRect(...p(q));ctx.setLineDash([]);
+    if(active){
+      for(const h of graphicsCorners(q)){
+        const x=h.x*c.width/100,y=h.y*c.height/100;
+        ctx.fillStyle='#111923';ctx.fillRect(x-5,y-5,10,10);
+        ctx.strokeStyle=color;ctx.strokeRect(x-5,y-5,10,10);
+      }
+    }
+  };
+  for(const k of [g.selected==='R'?'L':'R',g.selected])outline(k,k==='L'?a:r,k==='L'?enabledL:enabledR);
   document.getElementById('graphicsFileStatus').textContent=e.frames.length?
     e.width+' × '+e.height+' · '+e.frames.length+' '+l('кадр(ов)','frame(s)','kadar(a)','Bild(er)'):l('Логотип не загружен','No logo loaded','Logotip nije učitan','Kein Logo geladen');
 }
@@ -13505,46 +13616,44 @@ async function graphicsImport(files){
   if(!g||g.busy||!files.length)return;
   const status=document.getElementById('graphicsStatus'),save=document.getElementById('graphicsSave'),picker=document.getElementById('graphicsStream');
   g.busy=true;save.disabled=picker.disabled=true;
-  let decoder=null;
+  status.textContent=l('Загрузка…','Importing…','Učitavanje…','Import läuft…');
   try{
     if(files.length>60||files.reduce((n,f)=>n+f.size,0)>16*1024*1024)throw Error(l('Слишком много кадров или большой файл','Too many frames or large file','Previše kadrova ili velika datoteka','Zu viele Bilder oder große Datei'));
     const gif=files.length===1&&(/\.gif$/i.test(files[0].name)||files[0].type==='image/gif');
-    let n=files.length;
-    const getFrame=async i=>{
-      if(gif){const r=await decoder.decode({frameIndex:i});return {image:r.image,ms:Math.max(20,Math.min(10000,Math.round((r.image.duration||100000)/1000)))};}
-      if(!/\.(png|jpe?g)$/i.test(files[i].name))throw Error('PNG / JPEG only');
-      const image=await createImageBitmap(files[i]);
-      return {image,ms:Math.max(20,Math.min(10000,Math.round(Number(document.getElementById('graphicsFrameMs').value)||100)))};
-    };
+    let result;
     if(gif){
-      if(typeof ImageDecoder!=='function'||!await ImageDecoder.isTypeSupported('image/gif'))throw Error(l('GIF: используйте HTTPS или последовательность PNG','GIF: use HTTPS or a PNG sequence','GIF: koristite HTTPS ili PNG niz','GIF: HTTPS oder PNG-Sequenz verwenden'));
-      decoder=new ImageDecoder({data:await files[0].arrayBuffer(),type:'image/gif'});
-      await decoder.tracks.ready;await decoder.completed;
-      n=decoder.tracks.selectedTrack.frameCount;
-    }else files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
-    if(n<1||n>60)throw Error(l('Максимум 60 кадров','Maximum 60 frames','Najviše 60 kadrova','Maximal 60 Bilder'));
-    const frames=[];let width=0,height=0;
-    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
-    for(let i=0;i<n;i++){
-      const f=await getFrame(i);
-      try{
-        const w=f.image.displayWidth||f.image.width,h=f.image.displayHeight||f.image.height;
-        if(w<1||h<1||w>4096||h>4096)throw Error('Unsupported image dimensions');
-        if(i===0){
-          const scale=Math.min(1,512/w,256/h,Math.sqrt(524288/(4*n*w*h)));
-          width=Math.max(1,Math.floor(w*scale));height=Math.max(1,Math.floor(h*scale));
-          while(width*height*4*n>524288){if(width>=height)width--;else height--;}
-          canvas.width=width;canvas.height=height;
-        }
-        ctx.clearRect(0,0,width,height);ctx.drawImage(f.image,0,0,width,height);
-        frames.push({ms:f.ms,rgba:graphicsBase64(ctx.getImageData(0,0,width,height).data)});
-      }finally{f.image.close();}
+      if(files[0].size>4*1024*1024)throw Error(l('GIF превышает 4 МиБ','GIF exceeds 4 MiB','GIF prelazi 4 MiB','GIF überschreitet 4 MiB'));
+      result=await fetchJson('/api/graphics/import-gif',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Requested-With':'DVBStreamer5'},body:files[0]},60000);
+      if(result.result!=='ok'||!Array.isArray(result.frames)||!result.frames.length)throw Error(result.error||'GIF import failed');
+    }else{
+      files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+      const frames=[];let width=0,height=0;
+      const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+      for(let i=0;i<files.length;i++){
+        if(!/\.(png|jpe?g)$/i.test(files[i].name))throw Error('PNG / JPEG only');
+        const image=await createImageBitmap(files[i]);
+        try{
+          const w=image.width,h=image.height,n=files.length;
+          if(w<1||h<1||w>4096||h>4096)throw Error('Unsupported image dimensions');
+          if(i===0){
+            const scale=Math.min(1,512/w,256/h,Math.sqrt(524288/(4*n*w*h)));
+            width=Math.max(1,Math.floor(w*scale));height=Math.max(1,Math.floor(h*scale));
+            while(width*height*4*n>524288){if(width>=height)width--;else height--;}
+            canvas.width=width;canvas.height=height;
+          }
+          ctx.clearRect(0,0,width,height);ctx.drawImage(image,0,0,width,height);
+          const ms=graphicsClamp(document.getElementById('graphicsFrameMs').value,20,10000);
+          frames.push({ms,rgba:graphicsBase64(ctx.getImageData(0,0,width,height).data)});
+        }finally{image.close();}
+      }
+      result={width,height,frames};
     }
     if(graphicsEditor!==g||!document.getElementById('graphicsPreview'))return;
-    Object.assign(g.entry,{width,height,frames});
-    document.getElementById('graphicsLogo').checked=true;graphicsPreview();status.textContent='';
+    Object.assign(g.entry,{width:result.width,height:result.height,frames:result.frames});
+    document.getElementById('graphicsLogo').checked=true;graphicsSelectRegion('L');
+    status.textContent=l('Загружено. Настройте расположение и сохраните.','Imported. Adjust placement and save.','Učitano. Podesite položaj i spremite.','Importiert. Position anpassen und speichern.');
   }catch(e){status.textContent=e.message||String(e);}
-  finally{if(decoder)decoder.close();g.busy=false;save.disabled=picker.disabled=false;}
+  finally{g.busy=false;save.disabled=picker.disabled=false;}
 }
 async function graphicsSave(){
   const g=graphicsEditor;if(!g||g.busy)return;
