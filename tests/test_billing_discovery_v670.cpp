@@ -95,7 +95,7 @@ int main(){
     auto existing=body(other.admin(activate,"127.0.0.1",true));
     assert(existing["enabled"].asBool()&&!existing.isMember("api_key"));
     auto third=dir/"third";std::filesystem::create_directory(third);Module brandNew(third);
-    // V674: authorized LAN panel management; discovery stays loopback only.
+    // V674: authorized LAN panel management; V675: explicit private API allowlist.
     assert(localAdminPeer("10.1.2.3")&&localAdminPeer("172.16.1.2")&&
            localAdminPeer("172.31.255.254")&&localAdminPeer("fd00::2"));
     assert(!localAdminPeer("172.15.1.2")&&!localAdminPeer("172.32.1.2")&&
@@ -116,6 +116,25 @@ int main(){
     Module thirdRestart(third);
     assert(thirdRestart.discover(newReq,"127.0.0.1",provider).result_int()==200);
     assert(!body(brandNew.admin(activate,"127.0.0.1",true)).isMember("api_key"));
+    for(const auto* invalid:{"0.0.0.0/0","192.168.0.0/15","172.0.0.0/8",
+                             "192.168.100.4/24","10.0.0.0/33","192.0.2.1",
+                             "127.0.0.1,bad","::","224.0.0.1"})
+        assert(!Settings::validIps(invalid));
+    assert(Settings::validIps("127.0.0.1,::1,192.168.100.0/24,10.1.2.3,fd00::2"));
+    auto lan=enable;lan.body()=R"({"enabled":true,"allowed_ips":"127.0.0.1,192.168.100.0/24,10.1.2.3"})";
+    auto lanSaved=body(brandNew.admin(lan,"192.168.100.14",true));
+    assert(!lanSaved["loopback_only"].asBool()&&!lanSaved.isMember("api_key"));
+    assert(brandNew.discover(newReq,"192.168.100.14",provider).result_int()==200);
+    assert(brandNew.discover(newReq,"::ffff:192.168.100.14",provider).result_int()==200);
+    assert(brandNew.discover(newReq,"192.168.101.14",provider).result_int()==403);
+    assert(brandNew.discover(newReq,"10.1.2.3",provider).result_int()==200);
+    assert(brandNew.discover(newReq,"10.1.2.4",provider).result_int()==403);
+    auto noKey=newReq;noKey.erase("X-API-Key");
+    assert(brandNew.discover(noKey,"192.168.100.14",provider).result_int()==401);
+    auto spoof=newReq;spoof.set("X-Forwarded-For","192.168.100.14");
+    assert(brandNew.discover(spoof,"192.168.101.14",provider).result_int()==403);
+    Module lanRestart(third);
+    assert(lanRestart.discover(newReq,"192.168.100.14",provider).result_int()==200);
     bool limited=false;for(int i=0;i<70;++i)if(call("/api/billing/v1/capabilities").result_int()==429)limited=true;
     assert(limited);
     auto revoke=request("/api/billing-admin/revoke",bh::verb::post);revoke.set("X-Requested-With","DVBStreamer5");

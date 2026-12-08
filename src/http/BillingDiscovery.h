@@ -200,6 +200,61 @@ inline bool localAdminPeer(const std::string& peer) {
     const auto b=a.to_v6().to_bytes();
     return (b[0]&0xfe)==0xfc; // IPv6 unique-local fc00::/7
 }
+// Billing-specific allowlist: exact local IPs and IPv4 private CIDRs.
+// Keep the independent middleware key policy unchanged.
+inline bool billingPeerList(const std::string& csv,const std::string* peer=nullptr,
+                            bool* loopbackOnly=nullptr) {
+    if(csv.empty()||csv.size()>1024U)return false;
+    std::string candidate=peer?keys::normalizedAddress(*peer):std::string{};
+    if(peer&&(candidate.empty()||!localAdminPeer(candidate)))return false;
+    bool matched=false,onlyLoopback=true;
+    std::size_t count=0;
+    std::string token;
+    const auto commit=[&](){
+        if(token.empty())return true;
+        if(++count>32U)return false;
+        const auto slash=token.find('/');
+        const auto address=keys::normalizedAddress(token.substr(0,slash));
+        if(address.empty()||!localAdminPeer(address))return false;
+        if(slash==std::string::npos){
+            onlyLoopback=onlyLoopback&&loopback(address);
+            matched=matched||(peer&&candidate==address);
+        }else{
+            // Only canonical, explicitly private IPv4 subnets are accepted.
+            boost::system::error_code ec;
+            const auto a=boost::asio::ip::make_address(address,ec);
+            if(ec||!a.is_v4()||loopback(address)||token.find(':')!=std::string::npos)return false;
+            const auto bits=token.substr(slash+1);
+            if(bits.empty()||bits.size()>2)return false;
+            unsigned prefix=0;
+            for(unsigned char c:bits){
+                if(c<'0'||c>'9')return false;
+                prefix=prefix*10U+(c-'0');
+            }
+            const auto b=a.to_v4().to_bytes();
+            const unsigned minimum=b[0]==10?8U:b[0]==172?12U:16U;
+            if(prefix<minimum||prefix>32U)return false;
+            const std::uint32_t mask=0xffffffffU<<(32U-prefix);
+            const auto net=a.to_v4().to_uint();
+            if((net&mask)!=net)return false;
+            onlyLoopback=false;
+            if(peer){
+                boost::system::error_code pe;
+                const auto p=boost::asio::ip::make_address(candidate,pe);
+                if(!pe&&p.is_v4()&&(p.to_v4().to_uint()&mask)==net)matched=true;
+            }
+        }
+        token.clear();
+        return true;
+    };
+    for(unsigned char c:csv){
+        if(c==','||c==';'||std::isspace(c)){if(!commit())return false;}
+        else token.push_back(static_cast<char>(c));
+    }
+    if(!commit()||!count)return false;
+    if(loopbackOnly)*loopbackOnly=onlyLoopback;
+    return !peer||matched;
+}
 inline std::string credential(const Request& req) {
     if(req.count("X-API-Key")>1||req.count(bh::field::authorization)>1||
        req.count(bh::field::cookie)>0)return {};
@@ -219,12 +274,12 @@ struct Settings {
     Json::Value publicView() const {
         Json::Value v(Json::objectValue);v["enabled"]=enabled;v["key_configured"]=!digest.empty();
         v["instance_id"]=instance;v["allowed_ips"]=allowed;v["requests_per_minute"]=60;
-        v["loopback_only"]=true;return v;
+        bool onlyLoopback=true;
+        (void)billingPeerList(allowed,nullptr,&onlyLoopback);
+        v["loopback_only"]=onlyLoopback;return v;
     }
     static bool validIps(const std::string& s) {
-        if(!keys::validAllowedIps(s))return false;
-        for(const auto& a:keys::addressList(s))if(!loopback(a))return false;
-        return true;
+        return billingPeerList(s);
     }
     bool load(const Json::Value& v) {
         if(!v["enabled"].isBool()||!v["key_sha256"].isString()||
@@ -274,7 +329,7 @@ public:
         std::unique_lock<std::mutex> lock(mutex_,std::try_to_lock);
         if(!lock)return error(req,bh::status::service_unavailable,"snapshot_unavailable");
         if(!settings_.enabled)return error(req,bh::status::not_found,"not_found");
-        if(!loopback(peer)||!keys::isPeerAllowed(settings_.allowed,peer))
+        if(!billingPeerList(settings_.allowed,&peer))
             return error(req,bh::status::forbidden,"peer_forbidden");
         if(!keys::matches(settings_.digest,credential(req))){
             if(!denied_.take(Clock::now()))return error(req,bh::status::too_many_requests,"rate_limit");

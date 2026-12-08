@@ -24,6 +24,20 @@ public:
         const char* v = std::getenv("DVBSTREAMER5_UDP_PSI_REPEAT");
         return !v || std::string_view(v) != "0";
     }
+    // V675: selected UDP-VBR A/B only; CBR and unselected streams unchanged.
+    static bool vbrEnabledFor(std::string_view id) noexcept {
+        if(!enabled())return false;
+        const char* raw=std::getenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS");
+        if(!raw||id.empty())return true;
+        std::string_view list(raw);
+        while(!list.empty()){
+            const auto end=list.find_first_of(",; \t\r\n");
+            if(list.substr(0,end)==id)return false;
+            if(end==std::string_view::npos)break;
+            list.remove_prefix(end+1);
+        }
+        return true;
+    }
     explicit UdpPsiRepeater(bool on = enabled()) noexcept : enabled_(on) {}
     struct Stats {
         std::uint64_t patInserted=0, pmtInserted=0, noRoom=0;

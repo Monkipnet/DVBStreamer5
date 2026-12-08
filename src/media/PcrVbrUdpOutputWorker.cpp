@@ -162,7 +162,8 @@ void PcrVbrUdpOutputWorker::run()noexcept{
     std::uint64_t peakThrottled=0,peakDeadlineBypass=0;
     auto lastWireSendAt=Clock::time_point{};
     std::size_t lastWireBytes=0;
-    mpegts::UdpPsiRepeater psi(socket_ && mpegts::UdpPsiRepeater::enabled());
+    const bool psiEnabled=socket_ && mpegts::UdpPsiRepeater::vbrEnabledFor(streamId_);
+    mpegts::UdpPsiRepeater psi(psiEnabled);
     for(;;){
         std::unique_lock<std::mutex> lock(mutex_);
         cv_.wait(lock,[&]{return stop_||!packets_.empty();});
@@ -323,6 +324,7 @@ void PcrVbrUdpOutputWorker::run()noexcept{
                      <<" mode="<<(pcrMode?"source_pcr":"fallback_no_pcr")
                      <<" queue_packets="<<queued
                      <<" pending_pcr_epochs="<<pendingEpochs
+                     <<" psi_repeat="<<(psiEnabled?"on":"off")
                      <<" psi_pat_inserted="<<psi.stats().patInserted
                      <<" psi_pmt_inserted="<<psi.stats().pmtInserted
                      <<" psi_pat_max_gap_us="<<psi.stats().patMaxGapUs

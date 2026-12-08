@@ -23,6 +23,14 @@ static Packet pmt(unsigned cc=0,unsigned pid=1000){
     return table(pid,cc,{2,0,0,0,1,0xc1,0,0,0xe1,2,0xf0,0,0x1b,0xe1,2,0xf0,0});
 }
 int main(){
+    ::unsetenv("DVBSTREAMER5_UDP_PSI_REPEAT");
+    ::setenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS","stream-a, stream-b;stream-c",1);
+    check(!UdpPsiRepeater::vbrEnabledFor("stream-a")&&!UdpPsiRepeater::vbrEnabledFor("stream-b")&&!UdpPsiRepeater::vbrEnabledFor("stream-c"),"selected VBR PSI off");
+    check(UdpPsiRepeater::vbrEnabledFor("stream-ab")&&UdpPsiRepeater::enabled(),"other VBR and CBR unchanged");
+    ::setenv("DVBSTREAMER5_UDP_PSI_REPEAT","0",1);
+    check(!UdpPsiRepeater::vbrEnabledFor("other"),"global opt-out retained");
+    ::unsetenv("DVBSTREAMER5_UDP_PSI_REPEAT");
+    ::unsetenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS");
     auto t=UdpPsiRepeater::Clock::time_point{}+10s;
     UdpPsiRepeater r(true);
     const auto media=pkt(258,3),null=pkt(kNullPid);
