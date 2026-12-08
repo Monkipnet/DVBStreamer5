@@ -24,9 +24,13 @@ public:
         const char* v = std::getenv("DVBSTREAMER5_UDP_PSI_REPEAT");
         return !v || std::string_view(v) != "0";
     }
-    // V675: selected UDP-VBR A/B only; CBR and unselected streams unchanged.
+    // V676: UDP-VBR preserves source PSI by default. Explicit opt-in
+    // restores the V671 repeater for A/B; V675 per-stream veto still wins.
+    // CBR uses enabled() independently and is unchanged.
     static bool vbrEnabledFor(std::string_view id) noexcept {
         if(!enabled())return false;
+        const char* optIn=std::getenv("DVBSTREAMER5_VBR_PSI_REPEAT");
+        if(!optIn||std::string_view(optIn)!="1")return false;
         const char* raw=std::getenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS");
         if(!raw||id.empty())return true;
         std::string_view list(raw);

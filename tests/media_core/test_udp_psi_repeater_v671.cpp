@@ -24,13 +24,19 @@ static Packet pmt(unsigned cc=0,unsigned pid=1000){
 }
 int main(){
     ::unsetenv("DVBSTREAMER5_UDP_PSI_REPEAT");
+    ::unsetenv("DVBSTREAMER5_VBR_PSI_REPEAT");
+    ::unsetenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS");
+    check(!UdpPsiRepeater::vbrEnabledFor("any")&&UdpPsiRepeater::enabled(),"V676 default VBR off CBR on");
     ::setenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS","stream-a, stream-b;stream-c",1);
+    check(!UdpPsiRepeater::vbrEnabledFor("stream-ab"),"legacy veto alone cannot enable VBR repetition");
+    ::setenv("DVBSTREAMER5_VBR_PSI_REPEAT","1",1);
     check(!UdpPsiRepeater::vbrEnabledFor("stream-a")&&!UdpPsiRepeater::vbrEnabledFor("stream-b")&&!UdpPsiRepeater::vbrEnabledFor("stream-c"),"selected VBR PSI off");
     check(UdpPsiRepeater::vbrEnabledFor("stream-ab")&&UdpPsiRepeater::enabled(),"other VBR and CBR unchanged");
     ::setenv("DVBSTREAMER5_UDP_PSI_REPEAT","0",1);
     check(!UdpPsiRepeater::vbrEnabledFor("other"),"global opt-out retained");
     ::unsetenv("DVBSTREAMER5_UDP_PSI_REPEAT");
     ::unsetenv("DVBSTREAMER5_VBR_NO_PSI_REPEAT_STREAM_IDS");
+    ::unsetenv("DVBSTREAMER5_VBR_PSI_REPEAT");
     auto t=UdpPsiRepeater::Clock::time_point{}+10s;
     UdpPsiRepeater r(true);
     const auto media=pkt(258,3),null=pkt(kNullPid);
