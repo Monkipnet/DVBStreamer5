@@ -1,4 +1,5 @@
 #include "media/NativeTickerOverlay.h"
+#include "media/BroadcastGraphics.h"
 #include <cstdlib>
 #include <cstdint>
 #include <iostream>
@@ -13,6 +14,26 @@ static void require(bool condition, const char* description) {
 
 int main() {
     using dvbstreamer5::media::ticker::TickerOverlay;
+    {
+        using namespace dvbstreamer5::media::graphics;
+        Json::Value item(Json::objectValue);
+        item["stream_id"]="graphics-test";item["logo_enabled"]=true;
+        item["remove_enabled"]=false;item["opacity"]=100;item["width"]=1;item["height"]=1;
+        Json::Value r(Json::objectValue);r["x"]=0;r["y"]=0;r["w"]=25;r["h"]=25;
+        item["logo_rect"]=r;item["remove_rect"]=r;
+        Json::Value f(Json::objectValue);f["ms"]=100;f["rgba"]="/////w==";
+        item["frames"]=Json::Value(Json::arrayValue);item["frames"].append(f);
+        f["rgba"]="AAAA/w==";item["frames"].append(f);
+        Entry e;std::string err;require(parse(item,e,err),"graphics RGBA frames");
+        dvbstreamer5::media::codec::RawVideoFrame frame;frame.width=16;frame.height=16;
+        frame.i420.assign(16*16*3/2,128);frame.hasPts=true;frame.pts90k=12345;
+        require(render(e,frame,0)&&frame.i420[0]==235&&frame.i420[5]==128,"white logo placement");
+        require(render(e,frame,100)&&frame.i420[0]==16&&frame.pts90k==12345,"animation and PTS preservation");
+        e.logo=false;e.remove=true;frame.i420.assign(16*16*3/2,128);frame.i420[0]=16;
+        require(render(e,frame,0)&&frame.i420[0]==128,"delogo edge mask");
+        item["frames"][0]["rgba"]="invalid";
+        Entry invalid;require(!parse(item,invalid,err),"malformed frame rejected");
+    }
     Json::Value entry(Json::objectValue);
     entry["stream_id"] = "ticker-test";
     entry["text"] = "Проверка бегущей строки DVBStreamer5";

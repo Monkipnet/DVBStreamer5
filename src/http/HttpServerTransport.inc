@@ -232,7 +232,8 @@ void HttpServer::handleSession(
             (requestPath.rfind("/api/upload-backup-file",0)==0 ||
              requestPath=="/api/config/import" ||
              requestPath=="/api/tile-clipboard/paste" ||
-             requestPath=="/api/tickers/import-docx");
+             requestPath=="/api/tickers/import-docx" ||
+             requestPath=="/api/graphics/save");
         // Rate-limit Basic Auth attempts even when a large upload is
         // rejected before its body is read.
         if(largePrivilegedUpload){
@@ -1130,6 +1131,23 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                     Json::StreamWriterBuilder writer;
                     res.body() = Json::writeString(writer, manifest);
                 }
+            } else if (target == "/api/graphics") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value out(Json::objectValue);
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))){
+                    res.result(http::status::forbidden);out["error"]="Admin required";
+                }else{
+                    out["entries"]=configManager.broadcastGraphicsSnapshot();
+                    Json::Value channels(Json::arrayValue);
+                    for(const auto& s:configManager.config.streams){
+                        if(!s.transcodeEnabled||s.transcodeVideoCodec=="copy"||s.transcodeVideoDecoder=="nvidia_hw")continue;
+                        Json::Value item(Json::objectValue);item["id"]=s.id;item["name"]=s.name;channels.append(item);
+                    }
+                    out["streams"]=channels;
+                }
+                Json::StreamWriterBuilder writer;writer["indentation"]="";
+                res.body()=Json::writeString(writer,out);
             } else if (target == "/api/tickers") {
                 res.set(http::field::content_type, "application/json");
                 Json::Value response(Json::objectValue);
@@ -1935,6 +1953,22 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;
                 res.body() = Json::writeString(writer,response);
+            } else if (target == "/api/graphics/save") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value reply(Json::objectValue),entry;
+                Json::CharReaderBuilder reader;std::string error;
+                std::istringstream input(req.body());
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                   req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                }else if(req.body().size()>1024U*1024U||
+                         !Json::parseFromStream(reader,input,&entry,&error)){
+                    res.result(http::status::bad_request);reply["error"]="Invalid graphics request";
+                }else if(!configManager.saveBroadcastGraphics(entry,error)){
+                    res.result(http::status::bad_request);reply["error"]=error;
+                }else reply["result"]="ok";
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/tickers/save") {
                 res.set(http::field::content_type, "application/json");
                 Json::Value response(Json::objectValue), payload;

@@ -298,6 +298,8 @@ public:
     // Dedicated, atomic ticker storage; never rewrites the general config.
     bool saveTickerOverlays(const Json::Value& entries, std::string& error);
     Json::Value tickerOverlaysSnapshot();
+    Json::Value broadcastGraphicsSnapshot();
+    bool saveBroadcastGraphics(const Json::Value& entry,std::string& error);
     bool savedCamClientsSnapshot(Json::Value& clients);
     std::filesystem::path configDirectory() const { return configPath.parent_path(); }
 
@@ -307,4 +309,6 @@ public:
 private:
     std::filesystem::path configPath;
     std::mutex fileMutex;
+    Json::Value broadcastGraphics_ = Json::Value(Json::arrayValue);
+    void loadBroadcastGraphics();
 };

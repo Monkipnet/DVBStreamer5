@@ -1195,11 +1195,20 @@ html:not([data-dashboard-theme="light"]) .cesbo-tile-menu-popup button[data-stre
 <summary data-ui-ru="Вещание" data-ui-en="Broadcast" data-ui-hr="Emitiranje">Вещание</summary>
 <div class="system-submenu-list">
 <button class="system-menu-item" onclick="openPlaylistModal();closeSystemMenu()" data-i18n="playlist">VLC playlist</button>
-<button class="system-menu-item" onclick="openTickerModal();closeSystemMenu()" data-ui-ru="Бегущая строка" data-ui-en="Scrolling ticker" data-ui-hr="Pokretni tekst">Бегущая строка</button>
+
 <button class="system-menu-item" onclick="openMptsModal();closeSystemMenu()">MPTS</button>
 <button class="system-menu-item" onclick="openXmltvModal();closeSystemMenu()" data-ui-ru="Источники XMLTV" data-ui-en="XMLTV sources" data-ui-hr="XMLTV izvori">Источники XMLTV</button>
 <button class="system-menu-item" onclick="openWisiEpgUdpModal();closeSystemMenu()" data-ui-ru="EPG UDP для WISI" data-ui-en="WISI EPG UDP" data-ui-hr="EPG UDP za WISI">EPG UDP для WISI</button>
 <button class="system-menu-item" onclick="openGlobalRestartScheduleModal();closeSystemMenu()" data-ui-ru="Расписание перезапуска потоков" data-ui-en="Stream restart schedule" data-ui-hr="Raspored ponovnog pokretanja tokova">Расписание перезапуска потоков</button>
+</div>
+</details>
+<details class="system-submenu">
+<summary data-ui-ru="Графика вещания" data-ui-en="Broadcast graphics" data-ui-hr="Grafika emitiranja" data-ui-de="Sendegrafik">Графика вещания</summary>
+<div class="system-submenu-list">
+<button class="system-menu-item" onclick="closeSystemMenu();openGraphicsModal('static')" data-ui-ru="Статические логотипы" data-ui-en="Static logos" data-ui-hr="Statični logotipi" data-ui-de="Statische Logos">Статические логотипы</button>
+<button class="system-menu-item" onclick="closeSystemMenu();openGraphicsModal('animated')" data-ui-ru="Анимированные логотипы" data-ui-en="Animated logos" data-ui-hr="Animirani logotipi" data-ui-de="Animierte Logos">Анимированные логотипы</button>
+<button class="system-menu-item" onclick="closeSystemMenu();openGraphicsModal('remove')" data-ui-ru="Удаление логотипа" data-ui-en="Logo removal" data-ui-hr="Uklanjanje logotipa" data-ui-de="Logo entfernen">Удаление логотипа</button>
+<button class="system-menu-item" onclick="openTickerModal();closeSystemMenu()" data-ui-ru="Бегущая строка" data-ui-en="Scrolling ticker" data-ui-hr="Pokretni tekst" data-ui-de="Laufschrift">Бегущая строка</button>
 </div>
 </details>
 <details class="system-submenu">
@@ -13405,6 +13414,153 @@ function closeTickerModal() {
   if(el)el.remove();
   tickerEditor=null;
 }
+
+let graphicsEditor=null;
+function graphicsText(ru,en,hr,de){return ({ru,en,hr,de})[language]||en;}
+function graphicsDefault(id){
+  return {stream_id:id,logo_enabled:false,remove_enabled:false,opacity:100,
+    logo_rect:{x:82,y:3,w:15,h:10},remove_rect:{x:82,y:3,w:15,h:10},
+    width:0,height:0,frames:[]};
+}
+function graphicsRectFields(prefix,rect){
+  const labels={x:'X %',y:'Y %',w:graphicsText('Ширина %','Width %','Širina %','Breite %'),
+    h:graphicsText('Высота %','Height %','Visina %','Höhe %')};
+  return Object.keys(labels).map(k=>'<label>'+labels[k]+'<input type="number" id="'+prefix+k+
+    '" min="'+(k==='x'||k==='y'?0:1)+'" max="'+(k==='x'||k==='y'?99:50)+'" step="1" value="'+rect[k]+'"></label>').join('');
+}
+async function openGraphicsModal(mode='static'){
+  const l=graphicsText;
+  try{
+    const data=await fetchJson('/api/graphics',{cache:'no-store'},10000);
+    if(!data.streams?.length){nativeUiAlert(l('Нет подходящих каналов с видеотранскодированием.','No eligible video transcoding channels.','Nema prikladnih kanala s video transkodiranjem.','Keine geeigneten Kanäle mit Videotranscodierung.'));return;}
+    graphicsEditor={data,mode,id:data.streams[0].id,entry:null,busy:false};
+    graphicsRender();
+  }catch(e){nativeUiAlert(e.message||String(e));}
+}
+function graphicsRender(){
+  const g=graphicsEditor,l=graphicsText;
+  if(!g)return;
+  g.entry=JSON.parse(JSON.stringify(g.data.entries.find(e=>e.stream_id===g.id)||graphicsDefault(g.id)));
+  const e=g.entry;
+  const esc=escapeHtmlValue;
+  const title=l('Графика вещания','Broadcast graphics','Grafika emitiranja','Sendegrafik');
+  const fields=(prefix,r)=>'<div class="form-grid">'+graphicsRectFields(prefix,r)+'</div>';
+  openModal('<h2>'+title+'</h2><div class="form-row"><label>'+l('Канал','Channel','Kanal','Kanal')+
+    '</label><select id="graphicsStream">'+g.data.streams.map(s=>'<option value="'+esc(s.id)+'" '+(s.id===g.id?'selected':'')+'>'+esc(s.name||s.id)+'</option>').join('')+'</select></div>'+
+    '<canvas id="graphicsPreview" width="480" height="270" style="display:block;width:100%;max-width:480px;background:#111923;border:1px solid #40536b;margin:8px auto"></canvas>'+
+    '<small>'+l('Схема размещения, не живое видео. Координаты в процентах от кадра.','Layout preview, not live video. Coordinates are frame percentages.','Prikaz položaja, ne video uživo. Koordinate su postoci kadra.','Positionsvorschau, kein Livevideo. Koordinaten in Bildprozent.')+'</small>'+
+    '<details class="edit-section" '+(g.mode==='remove'?'open':'')+'><summary>'+l('Удаление исходного логотипа','Remove source logo','Ukloni izvorni logotip','Quelllogo entfernen')+'</summary>'+
+    '<label class="checkbox-inline"><input id="graphicsRemove" type="checkbox" '+(e.remove_enabled?'checked':'')+'>'+l('Включить маскировку области','Enable region masking','Uključi maskiranje područja','Bereich maskieren')+'</label>'+
+    fields('graphicsR',e.remove_rect)+'<small>'+l('Интерполяция по краям области; скрытые детали не восстанавливаются.','Interpolate from region edges; hidden details cannot be recovered.','Interpolacija s rubova; skriveni detalji se ne obnavljaju.','Interpolation vom Rand; verdeckte Details werden nicht rekonstruiert.')+'</small></details>'+
+    '<details class="edit-section" '+(g.mode!=='remove'?'open':'')+'><summary>'+l('Наложение логотипа','Logo overlay','Prekrivanje logotipom','Logo einblenden')+'</summary>'+
+    '<label class="checkbox-inline"><input id="graphicsLogo" type="checkbox" '+(e.logo_enabled?'checked':'')+'>'+l('Включить логотип','Enable logo','Uključi logotip','Logo aktivieren')+'</label>'+
+    '<label>'+l('PNG/JPEG, GIF или последовательность PNG (выбор нескольких файлов)','PNG/JPEG, GIF or PNG sequence (select multiple files)','PNG/JPEG, GIF ili PNG niz (više datoteka)','PNG/JPEG, GIF oder PNG-Sequenz (mehrere Dateien)')+'</label>'+
+    '<input id="graphicsFiles" type="file" multiple accept="image/png,image/jpeg,image/gif,.png,.jpg,.jpeg,.gif">'+
+    '<label>'+l('Интервал кадров последовательности, мс','Sequence frame duration, ms','Trajanje kadra niza, ms','Bilddauer der Sequenz, ms')+'<input id="graphicsFrameMs" type="number" min="20" max="10000" value="100"></label>'+
+    '<div id="graphicsFileStatus"></div>'+fields('graphicsL',e.logo_rect)+
+    '<label>'+l('Непрозрачность %','Opacity %','Neprozirnost %','Deckkraft %')+'<input id="graphicsOpacity" type="number" min="0" max="100" value="'+e.opacity+'"></label>'+
+    '<button type="button" class="button-secondary" id="graphicsClear">'+l('Удалить загруженный логотип','Clear uploaded logo','Ukloni učitani logotip','Geladenes Logo löschen')+'</button></details>'+
+    '<p>'+l('До 60 кадров и 512 КиБ распакованных RGBA на канал. GIF требует браузер с ImageDecoder (обычно HTTPS); иначе используйте PNG-кадры.','Up to 60 frames and 512 KiB decoded RGBA per channel. GIF requires ImageDecoder support (usually HTTPS); use PNG frames otherwise.','Do 60 kadrova i 512 KiB RGBA po kanalu. GIF zahtijeva ImageDecoder (obično HTTPS); inače koristite PNG kadrove.','Bis 60 Bilder und 512 KiB RGBA je Kanal. GIF benötigt ImageDecoder (meist HTTPS); sonst PNG-Bilder verwenden.')+'</p>'+
+    '<p>'+l('Нужно видеотранскодирование. Для zero-copy возможна смена пути декодирования и короткая пауза; при необходимости перезапустите только канал.','Video transcoding required. Zero-copy may switch decoding paths and briefly pause; restart only the channel if needed.','Potrebno video transkodiranje. Zero-copy može promijeniti dekodiranje i kratko zastati; po potrebi ponovno pokrenite kanal.','Videotranscodierung nötig. Zero-Copy kann den Decoderpfad wechseln und kurz pausieren; bei Bedarf nur den Kanal neu starten.')+'</p>'+
+    '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-primary" id="graphicsSave">'+t('save')+'</button></div><div id="graphicsStatus" aria-live="polite"></div>');
+  const el=id=>document.getElementById(id);
+  el('graphicsStream').onchange=()=>{if(!g.busy){g.id=el('graphicsStream').value;graphicsRender();}};
+  for(const id of ['graphicsRemove','graphicsLogo','graphicsOpacity',...['graphicsR','graphicsL'].flatMap(p=>['x','y','w','h'].map(k=>p+k))])
+    el(id).addEventListener('input',graphicsPreview);
+  el('graphicsFiles').onchange=()=>graphicsImport(Array.from(el('graphicsFiles').files||[]));
+  el('graphicsClear').onclick=()=>{if(!g.busy){g.entry.frames=[];g.entry.width=g.entry.height=0;el('graphicsLogo').checked=false;el('graphicsFiles').value='';graphicsPreview();}};
+  el('graphicsSave').onclick=graphicsSave;
+  graphicsPreview();
+}
+function graphicsReadRect(p){
+  const result={};for(const k of ['x','y','w','h'])result[k]=Number(document.getElementById(p+k).value);return result;
+}
+function graphicsPreview(){
+  const g=graphicsEditor,c=document.getElementById('graphicsPreview');
+  if(!g||!c)return;
+  const e=g.entry,ctx=c.getContext('2d'),l=graphicsText;
+  ctx.clearRect(0,0,c.width,c.height);
+  ctx.fillStyle='#263447';ctx.fillRect(0,0,c.width,c.height);
+  const r=graphicsReadRect('graphicsR'),a=graphicsReadRect('graphicsL');
+  const p=r=>[r.x*c.width/100,r.y*c.height/100,r.w*c.width/100,r.h*c.height/100];
+  if(document.getElementById('graphicsRemove').checked){ctx.fillStyle='#6b3740';ctx.fillRect(...p(r));ctx.strokeStyle='#ffadad';ctx.strokeRect(...p(r));}
+  if(document.getElementById('graphicsLogo').checked){
+    if(e.frames.length&&e.width&&e.height){
+      const raw=Uint8ClampedArray.from(atob(e.frames[0].rgba),ch=>ch.charCodeAt(0));
+      const tmp=document.createElement('canvas');tmp.width=e.width;tmp.height=e.height;
+      tmp.getContext('2d').putImageData(new ImageData(raw,e.width,e.height),0,0);
+      ctx.globalAlpha=Math.max(0,Math.min(1,Number(document.getElementById('graphicsOpacity').value)/100));
+      ctx.drawImage(tmp,...p(a));ctx.globalAlpha=1;
+    }
+    ctx.strokeStyle='#7dd1ff';ctx.strokeRect(...p(a));
+  }
+  document.getElementById('graphicsFileStatus').textContent=e.frames.length?
+    e.width+' × '+e.height+' · '+e.frames.length+' '+l('кадр(ов)','frame(s)','kadar(a)','Bild(er)'):l('Логотип не загружен','No logo loaded','Logotip nije učitan','Kein Logo geladen');
+}
+function graphicsBase64(bytes){
+  let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(text);
+}
+async function graphicsImport(files){
+  const g=graphicsEditor,l=graphicsText;
+  if(!g||g.busy||!files.length)return;
+  const status=document.getElementById('graphicsStatus'),save=document.getElementById('graphicsSave'),picker=document.getElementById('graphicsStream');
+  g.busy=true;save.disabled=picker.disabled=true;
+  let decoder=null;
+  try{
+    if(files.length>60||files.reduce((n,f)=>n+f.size,0)>16*1024*1024)throw Error(l('Слишком много кадров или большой файл','Too many frames or large file','Previše kadrova ili velika datoteka','Zu viele Bilder oder große Datei'));
+    const gif=files.length===1&&(/\.gif$/i.test(files[0].name)||files[0].type==='image/gif');
+    let n=files.length;
+    const getFrame=async i=>{
+      if(gif){const r=await decoder.decode({frameIndex:i});return {image:r.image,ms:Math.max(20,Math.min(10000,Math.round((r.image.duration||100000)/1000)))};}
+      if(!/\.(png|jpe?g)$/i.test(files[i].name))throw Error('PNG / JPEG only');
+      const image=await createImageBitmap(files[i]);
+      return {image,ms:Math.max(20,Math.min(10000,Math.round(Number(document.getElementById('graphicsFrameMs').value)||100)))};
+    };
+    if(gif){
+      if(typeof ImageDecoder!=='function'||!await ImageDecoder.isTypeSupported('image/gif'))throw Error(l('GIF: используйте HTTPS или последовательность PNG','GIF: use HTTPS or a PNG sequence','GIF: koristite HTTPS ili PNG niz','GIF: HTTPS oder PNG-Sequenz verwenden'));
+      decoder=new ImageDecoder({data:await files[0].arrayBuffer(),type:'image/gif'});
+      await decoder.tracks.ready;await decoder.completed;
+      n=decoder.tracks.selectedTrack.frameCount;
+    }else files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+    if(n<1||n>60)throw Error(l('Максимум 60 кадров','Maximum 60 frames','Najviše 60 kadrova','Maximal 60 Bilder'));
+    const frames=[];let width=0,height=0;
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+    for(let i=0;i<n;i++){
+      const f=await getFrame(i);
+      try{
+        const w=f.image.displayWidth||f.image.width,h=f.image.displayHeight||f.image.height;
+        if(w<1||h<1||w>4096||h>4096)throw Error('Unsupported image dimensions');
+        if(i===0){
+          const scale=Math.min(1,512/w,256/h,Math.sqrt(524288/(4*n*w*h)));
+          width=Math.max(1,Math.floor(w*scale));height=Math.max(1,Math.floor(h*scale));
+          while(width*height*4*n>524288){if(width>=height)width--;else height--;}
+          canvas.width=width;canvas.height=height;
+        }
+        ctx.clearRect(0,0,width,height);ctx.drawImage(f.image,0,0,width,height);
+        frames.push({ms:f.ms,rgba:graphicsBase64(ctx.getImageData(0,0,width,height).data)});
+      }finally{f.image.close();}
+    }
+    if(graphicsEditor!==g||!document.getElementById('graphicsPreview'))return;
+    Object.assign(g.entry,{width,height,frames});
+    document.getElementById('graphicsLogo').checked=true;graphicsPreview();status.textContent='';
+  }catch(e){status.textContent=e.message||String(e);}
+  finally{if(decoder)decoder.close();g.busy=false;save.disabled=picker.disabled=false;}
+}
+async function graphicsSave(){
+  const g=graphicsEditor;if(!g||g.busy)return;
+  const e=g.entry,el=id=>document.getElementById(id),status=el('graphicsStatus'),button=el('graphicsSave');
+  Object.assign(e,{logo_enabled:el('graphicsLogo').checked,remove_enabled:el('graphicsRemove').checked,
+    logo_rect:graphicsReadRect('graphicsL'),remove_rect:graphicsReadRect('graphicsR'),opacity:Number(el('graphicsOpacity').value)});
+  g.busy=true;button.disabled=true;el('graphicsStream').disabled=true;
+  try{
+    const reply=await fetchJson('/api/graphics/save',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify(e)},15000);
+    if(reply.result!=='ok')throw Error(reply.error||'Save failed');
+    g.data.entries=g.data.entries.filter(x=>x.stream_id!==e.stream_id).concat([e]);
+    status.textContent=graphicsText('Сохранено','Saved','Spremljeno','Gespeichert');
+  }catch(e){status.textContent=e.message||String(e);}
+  finally{g.busy=false;button.disabled=false;const picker=el('graphicsStream');if(picker)picker.disabled=false;}
+}
+
 async function openTickerModal() {
   closeTickerModal();
   try {

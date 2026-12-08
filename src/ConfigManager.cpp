@@ -1,6 +1,7 @@
 #include "ConfigManager.h"
 #include "CamSettingsPolicy.h"
 #include "media/NativeTickerOverlay.h"
+#include "media/BroadcastGraphics.h"
 #include "AutoTranscodePolicy.h"
 #include "UdpInputFirewall.h"
 #include "utils.h"
@@ -1081,6 +1082,7 @@ SubscriberListConfig SubscriberListConfig::fromJson(const Json::Value& root) {
 }
 
 bool ConfigManager::load() {
+    loadBroadcastGraphics();
     if (!std::filesystem::exists(configPath)) {
         std::cerr << "Config file not found, creating default configuration: " << configPath << std::endl;
         AppConfig defaultConfig;
@@ -1344,6 +1346,54 @@ bool ConfigManager::saveTickerOverlays(const Json::Value& entries, std::string& 
     return true;
 }
 
+void ConfigManager::loadBroadcastGraphics() {
+    std::lock_guard<std::mutex> lock(fileMutex);
+    using dvbstreamer5::media::graphics::Overlay;
+    auto path=configPath.parent_path()/"broadcast-graphics.json";
+    Json::Value root;
+    Overlay::Entries prepared;
+    std::string error;
+    std::error_code ec;
+    const auto size=std::filesystem::file_size(path,ec);
+    if(!ec&&size<=16U*1024U*1024U){
+        std::ifstream input(path);
+        Json::CharReaderBuilder reader;
+        if(input&&Json::parseFromStream(reader,input,&root,&error)&&
+           root.isObject()&&Overlay::prepare(root["entries"],prepared,error)){
+            broadcastGraphics_=root["entries"];
+            Overlay::instance().apply(std::move(prepared));
+            return;
+        }
+        std::cerr<<"GRAPHICS CONFIG invalid: "<<error<<std::endl;
+    }
+    broadcastGraphics_=Json::Value(Json::arrayValue);
+    Overlay::instance().apply({});
+}
+Json::Value ConfigManager::broadcastGraphicsSnapshot(){
+    std::lock_guard<std::mutex> lock(fileMutex);
+    return broadcastGraphics_;
+}
+bool ConfigManager::saveBroadcastGraphics(const Json::Value& entry,std::string& error){
+    using dvbstreamer5::media::graphics::Overlay;
+    std::lock_guard<std::mutex> lock(fileMutex);
+    if(!entry.isObject()||!entry["stream_id"].isString()){error="Invalid stream";return false;}
+    const auto id=entry["stream_id"].asString();
+    if(std::none_of(config.streams.begin(),config.streams.end(),[&](const auto& s){
+        return s.id==id&&s.transcodeEnabled&&s.transcodeVideoCodec!="copy"&&s.transcodeVideoDecoder!="nvidia_hw";
+    })){error="Select video transcoding with an I420-capable decoder (not video copy or explicit NVIDIA HW)";return false;}
+    Json::Value next(Json::arrayValue);
+    for(const auto& old:broadcastGraphics_)if(old["stream_id"].asString()!=id)next.append(old);
+    next.append(entry);
+    Overlay::Entries prepared;
+    if(!Overlay::prepare(next,prepared,error))return false;
+    Json::Value root(Json::objectValue);root["version"]=1;root["entries"]=next;
+    Json::StreamWriterBuilder compact;compact["indentation"]="";
+    if(Json::writeString(compact,root).size()>15U*1024U*1024U){error="Graphics config too large";return false;}
+    if(!writeJsonAtomic(configPath.parent_path()/"broadcast-graphics.json",root,error))return false;
+    broadcastGraphics_=std::move(next);
+    Overlay::instance().apply(std::move(prepared));
+    return true;
+}
 bool ConfigManager::saveSubscribers() {
     std::lock_guard<std::mutex> lock(fileMutex);
     std::string error;

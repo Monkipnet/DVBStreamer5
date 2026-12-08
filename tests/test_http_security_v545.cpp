@@ -15,6 +15,8 @@ int main(){
         assert(effectiveClientIp("127.0.0.1",bad,true)=="127.0.0.1");
     }
     assert(maxRequestBodyBytes("/api/state","GET")==16U*1024U);
+    assert(maxRequestBodyBytes("/api/graphics/save","POST",false)==4096U);
+    assert(maxRequestBodyBytes("/api/graphics/save","POST",true)==1024U*1024U);
     assert(maxRequestBodyBytes("/api/panel/login","POST")==4096U);
     assert(maxRequestBodyBytes("/api/save-config","POST")==1024U*1024U);
     assert(maxRequestBodyBytes("/api/config/import","POST")==4096U);

@@ -1,6 +1,7 @@
 #include "media/NativeNvidiaRecoveryPolicy.h"
 #include "media/NativeTranscoderPipeline.h"
 #include "media/NativeTickerOverlay.h"
+#include "media/BroadcastGraphics.h"
 
 #include "media/NativeVideoProcessing.h"
 #include "media/VaapiHrdPolicy.h"
@@ -229,9 +230,11 @@ bool NativeTranscoderPipeline::initialize(const NativeTranscoderConfig& config, 
                   << " normal_video_lead_ms=150 idle_video_lead_ms=500"
                   << " audio_idle_ms=500 min_queue_hold_ms=350" << std::endl;
     tickerLastDrawActive_ = false;
+    graphicsLastDrawActive_ = false;
     tickerLiveSwitchDenied_ = false;
     const bool tickerRequestedAtStart =
-        ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId);
+        (ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId) ||
+         graphics::Overlay::instance().requested(config_.streamId));
     // The explicitly requested NVIDIA HW decoder produces no CPU frames.
     // Never silently replace this explicit choice. For Auto, a scheduled
     // overlay can switch the decoder/encoder route later without tile restart.
@@ -2360,7 +2363,8 @@ bool NativeTranscoderPipeline::handleVideo(mpegts::DemuxSample&& sample, std::st
     // The switch is one-way for the active tile (even when graphics are later
     // disabled), avoiding repeated decoder teardown at schedule boundaries.
     if (forceNvidiaHardwareAvc && !tickerLiveSwitchDenied_ &&
-        ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId)) {
+        (ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId) ||
+         graphics::Overlay::instance().requested(config_.streamId))) {
         tickerLiveSwitchDenied_ = true;
         std::cerr << "NATIVE TICKER LIVE SWITCH refused stream_id=" << config_.streamId
                   << " reason=explicit-nvidia-hw-decoder"
@@ -2369,7 +2373,8 @@ bool NativeTranscoderPipeline::handleVideo(mpegts::DemuxSample&& sample, std::st
     }
     if (tickerZeroCopyAllowed_ && !tickerLiveSwitchDenied_ &&
         !forceNvidiaHardwareAvc &&
-        ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId)) {
+        (ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId) ||
+         graphics::Overlay::instance().requested(config_.streamId))) {
         // Verify a frame-producing decoder exists before touching an active
         // NVDEC/oneVPL pipeline. Never sacrifice a working channel if no
         // compatible CPU/I420 decoder can be selected.
@@ -2914,12 +2919,19 @@ bool NativeTranscoderPipeline::handleDecodedVideoFrame(
     // deinterlacer, PTS and transport scheduling remain untouched when disabled.
     codec::RawVideoFrame tickerFrame;
     // Avoid copying a full I420 picture outside enabled schedule windows.
-    const bool tickerEnabled = ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId);
-    bool tickerDrawn = false;
+    const bool tickerEnabled = (ticker::TickerOverlay::instance().renderRequestedFor(config_.streamId) ||
+         graphics::Overlay::instance().requested(config_.streamId));
+    bool tickerDrawn = false,graphicsDrawn = false;
     if (tickerEnabled) {
         tickerFrame = *source;
+        graphicsDrawn = graphics::Overlay::instance().draw(config_.streamId,tickerFrame);
         tickerDrawn = ticker::TickerOverlay::instance().draw(config_.streamId, tickerFrame, config_.fps);
         source = &tickerFrame;
+    }
+    if(graphicsDrawn!=graphicsLastDrawActive_){
+        graphicsLastDrawActive_=graphicsDrawn;
+        std::cerr<<"NATIVE BROADCAST GRAPHICS stream_id="<<config_.streamId
+                 <<" active="<<(graphicsDrawn?1:0)<<" stage=pre-encoder"<<std::endl;
     }
     if (tickerDrawn != tickerLastDrawActive_) {
         tickerLastDrawActive_ = tickerDrawn;

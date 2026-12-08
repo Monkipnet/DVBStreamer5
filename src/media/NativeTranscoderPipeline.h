@@ -549,6 +549,7 @@ private:
     bool tickerZeroCopyAllowed_ = true;
     bool tickerLiveSwitchDenied_ = false;
     bool tickerLastDrawActive_ = false;
+    bool graphicsLastDrawActive_ = false;
     bool diagnosticI420Enabled_ = false;
     bool diagnosticColorI420Enabled_ = false;
     std::string selectedAvcDecoder_ = "auto";
