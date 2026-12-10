@@ -481,6 +481,8 @@ jobs:
             dvbstreamer5_video_cadence_test \
             dvbstreamer5_native_scaler_simd_test \
             dvbstreamer5_ticker_test \
+            dvbstreamer5_hardware_ci_test \
+            dvbstreamer5_hardware_ci_transport_test \
             dvbstreamer5_docx_import_test \
             dvbstreamer5_source_pcr_config_test \
             dvbstreamer5_ca_parallel_test \
