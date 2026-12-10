@@ -1495,6 +1495,15 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
             } else if (target == "/api/dvb-adapters") {
                 res.set(http::field::content_type, "application/json");
                 res.body() = dvbAdapters();
+            } else if (target == "/api/hardware-ci") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))){
+                    res.result(http::status::forbidden);res.body()=R"({"error":"Admin required"})";
+                }else{
+                    Json::StreamWriterBuilder writer;
+                    res.body()=Json::writeString(writer,dvbstreamer5::media::hardware_ci::inventory());
+                }
             } else if (target == "/api/ca-manager") {
                 res.set(http::field::content_type, "application/json");
                 res.body() = caManagerStatus();
@@ -1971,6 +1980,25 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/probe") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);
+                Json::CharReaderBuilder reader;std::string error;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                   req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||
+                    !input.isObject()||!input["maintenance_confirmed"].isBool()||!input["maintenance_confirmed"].asBool()||
+                    !input["adapter"].isInt()||!input["device"].isInt()||
+                    input["adapter"].asInt()<0||input["adapter"].asInt()>255||
+                    input["device"].asInt()<0||input["device"].asInt()>255){
+                    res.result(http::status::bad_request);reply["error"]="Explicit maintenance confirmation and device indexes required";
+                }else{
+                    reply=dvbstreamer5::media::hardware_ci::probe(input["adapter"].asInt(),input["device"].asInt());
+                }
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/graphics/save") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");

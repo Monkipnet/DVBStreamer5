@@ -1247,6 +1247,7 @@ html:not([data-dashboard-theme="light"]) .cesbo-tile-menu-popup button[data-stre
 <button class="system-menu-item" onclick="openLoginModal();closeSystemMenu()" data-i18n="user">User</button>
 <button class="system-menu-item" onclick="openTelegramModal();closeSystemMenu()" data-i18n="telegram">Telegram API</button>
 <button class="system-menu-item" onclick="openNewcamdModal();closeSystemMenu()">Newcamd</button>
+<button class="system-menu-item" onclick="closeSystemMenu();openHardwareCiModal()" data-ui-ru="Аппаратные CI / CAM" data-ui-en="Hardware CI / CAM" data-ui-hr="Hardverski CI / CAM" data-ui-de="Hardware CI / CAM">Аппаратные CI / CAM</button>
 <button class="system-menu-item" onclick="window.location.href='/oscam-mini';closeSystemMenu()">OSCam-mini</button>
 </div>
 </details>
@@ -13436,6 +13437,28 @@ function closeTickerModal() {
   var el=document.getElementById('tickerOverlayModal');
   if(el)el.remove();
   tickerEditor=null;
+}
+
+async function openHardwareCiModal(){
+  const l=graphicsText,esc=escapeHtmlValue;
+  try{
+    const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
+    const list=Array.isArray(data.devices)?data.devices:[];
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2>'+
+      '<p class="field-help">'+l('Этап диагностики. Обнаружение устройств не открывает CI и не меняет вещание. Управление CAM и декодирование пока не включены.','Diagnostic stage. Inventory does not open CI devices or change streaming. CAM control and decoding are not enabled yet.','Dijagnostička faza. Popis ne otvara CI uređaje niti mijenja emitiranje. Upravljanje CAM-om i dekodiranje još nisu uključeni.','Diagnosephase. Die Inventur öffnet keine CI-Geräte und ändert keine Streams. CAM-Steuerung und Dekodierung sind noch nicht aktiviert.')+'</p>'+
+      (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
+      '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
+    list.forEach((d,i)=>{
+      const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
+      button.onclick=async()=>{
+        if(!confirm(l('Проверка открывает CA-устройство. Выполнять только когда CAM не используется и запланировано обслуживание. Продолжить?','Probe opens the CA device. Only run during maintenance when no other application uses the CAM. Continue?','Provjera otvara CA uređaj. Pokrenite samo tijekom održavanja kada CAM nije u uporabi. Nastaviti?','Die Prüfung öffnet das CA-Gerät. Nur bei Wartung ohne andere CAM-Nutzung ausführen. Fortfahren?')))return;
+        button.disabled=true;try{
+          const v=await fetchJson('/api/hardware-ci/probe',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify({adapter:d.adapter,device:d.device,maintenance_confirmed:true})},15000);
+          out.textContent=JSON.stringify(v,null,2);
+        }catch(e){out.textContent=e.message||String(e);}finally{button.disabled=false;}
+      };
+    });
+  }catch(e){nativeUiAlert(e.message||String(e));}
 }
 
 let graphicsEditor=null;
