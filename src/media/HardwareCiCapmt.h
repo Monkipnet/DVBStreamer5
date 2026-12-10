@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 #include <string>
@@ -18,7 +19,7 @@ inline std::uint32_t mpegCrc(const std::uint8_t* data,std::size_t n){
 // Initial only/add/update commands: list management 0x03/0x04/0x05.
 // Command 0x01 = ok_descrambling (a request to an authorized physical CAM).
 inline bool caPmt(const Bytes& pmt,std::uint8_t management,std::uint8_t command,
-                  Bytes& apdu,std::string& error){
+                  Bytes& apdu,std::string& error,const std::vector<std::uint16_t>* allowed=nullptr){
     apdu.clear();error="Invalid PMT";
     if(management<3||management>5||command<1||command>4)return false;
     if(pmt.size()<16||pmt.size()>1024||pmt[0]!=0x02||
@@ -38,7 +39,10 @@ inline bool caPmt(const Bytes& pmt,std::uint8_t management,std::uint8_t command,
             if(n>start+length-i)return false;
             if(pmt[i]==0x09){
                 if(n<6)return false;
-                ca.insert(ca.end(),pmt.begin()+i,pmt.begin()+i+n);hasCA=true;
+                const auto caid=static_cast<std::uint16_t>((pmt[i+2]<<8)|pmt[i+3]);
+                if(!allowed||std::find(allowed->begin(),allowed->end(),caid)!=allowed->end()){
+                    ca.insert(ca.end(),pmt.begin()+i,pmt.begin()+i+n);hasCA=true;
+                }
             }
             i+=n;
         }
@@ -59,7 +63,7 @@ inline bool caPmt(const Bytes& pmt,std::uint8_t management,std::uint8_t command,
         if(!descriptors(i+5,n))return false;
         i+=5+n;
     }
-    if(!hasCA){error="PMT contains no CA descriptors";return false;}
+    if(!hasCA){error="PMT contains no compatible CA descriptors";return false;}
     apdu={0x9f,0x80,0x32};
     n=payload.size();
     if(n<128)apdu.push_back(static_cast<std::uint8_t>(n));

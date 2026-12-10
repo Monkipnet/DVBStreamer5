@@ -24,13 +24,27 @@ struct Application {
     // Raw DVB text bytes; do not interpret as UTF-8 or render as HTML.
     Bytes menuText;
 };
+struct CaPmtReply {
+    std::uint16_t program=0;
+    std::uint8_t versionCurrent=0,programEnable=0;
+    std::map<std::uint16_t,std::uint8_t> streams;
+};
+inline bool parseCaPmtReply(const Bytes& b,CaPmtReply& out){
+    if(b.size()<4||(b.size()-4)%3||b.size()>1024||!get16(b,0))return false;
+    CaPmtReply r;r.program=get16(b,0);r.versionCurrent=b[2];r.programEnable=b[3];
+    for(std::size_t i=4;i<b.size();i+=3){
+        const auto pid=static_cast<std::uint16_t>(get16(b,i)&0x1fff);
+        if(pid==0x1fff||!r.streams.emplace(pid,b[i+2]).second)return false;
+    }
+    out=std::move(r);return true;
+}
 struct Info {
     bool profileReceived=false,profileSent=false,caReceived=false;
     std::vector<std::uint32_t> moduleResources;
     Application application;
     std::vector<std::uint16_t> caids;
 };
-struct Result {std::vector<Bytes> outgoing;std::string error;};
+struct Result {std::vector<Bytes> outgoing;std::string error;std::vector<CaPmtReply> replies;};
 class Manager {
 public:
     const Info& info()const{return info_;}
@@ -144,6 +158,10 @@ private:
             if(b.size()<6||b.size()!=std::size_t(b[5])+6)return false;
             info_.application=Application{true,b[0],get16(b,1),get16(b,3),Bytes(b.begin()+6,b.end())};
             s.enquiryPending=false;return true;
+        }else if(s.resource==ConditionalAccess&&tag==0x9f8033){
+            CaPmtReply reply;
+            if(!parseCaPmtReply(b,reply))return false;
+            r.replies.push_back(std::move(reply));return true;
         }else if(s.resource==ConditionalAccess&&tag==CaReply){
             if(b.size()%2||b.size()>256)return false;
             auto& ids=info_.caids;ids.clear();

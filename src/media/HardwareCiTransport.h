@@ -54,6 +54,7 @@ public:
     explicit Connection(std::uint8_t slot,std::uint8_t tc=1):slot_(slot),tc_(tc){}
     State state()const{return state_;}
     bool pending()const{return waiting_;}
+    bool canSend()const{return state_==State::Active&&!waiting_&&!available_&&incoming_.empty()&&outgoing_.empty();}
     Result start(std::uint64_t now){
         if(state_!=State::Idle||!tc_)return rejected("cannot create connection");
         state_=State::Creating;return request(Create,{},now);
