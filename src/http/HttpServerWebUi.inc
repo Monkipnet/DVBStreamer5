@@ -6235,6 +6235,7 @@ function streamTileStructureSignature(stream) {
     conditional_access_client: stream.conditional_access_client,
     hardware_ci_device: stream.hardware_ci_device,
     hardware_ci_limit: stream.hardware_ci_limit,
+    hardware_ci_slot: stream.hardware_ci_slot,
     ci_plus_input: stream.ci_plus_input === true,
     ci_plus_backend: stream.ci_plus_backend || '',
     activation_mode: stream.activation_mode || 'online',
@@ -9529,7 +9530,7 @@ function camClientSummary(id) {
   return `${client.name || client.id} / ${endpoint} / ${client.backend_id || 'newcamd'} / ${slots}`;
 }
 function caStreamStatusText(stream) {
-  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return 'Hardware CI ca'+stream.hardware_ci_device+' / '+(ci.status||'offline')+' / clear='+Number(ci.clear_packets||0)+' scrambled='+Number(ci.scrambled_packets||0);}
+  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return 'Hardware CI ca'+stream.hardware_ci_device+' slot '+Number(stream.hardware_ci_slot||0)+' / '+(ci.status||'offline')+' / clear='+Number(ci.clear_packets||0)+' scrambled='+Number(ci.scrambled_packets||0);}
   const ca = stream?.ca || {};
   if (stream?.ci_plus_input === true) {
     return 'CI+ / VDR streamdev / external CAM';
@@ -11688,9 +11689,11 @@ function openStreamForm(stream) {
           <div class="edit-section-head">Hardware CI / CAM (experimental)</div>
           <label>${graphicsText('Номер CA-устройства на входном DVB-адаптере','CA device index on input DVB adapter','Indeks CA uređaja na ulaznom DVB adapteru','CA-Geräteindex am DVB-Eingangsadapter')}</label>
           <input id="streamHardwareCiDevice" type="number" min="0" max="255" step="1" value="${Number.isInteger(stream.hardware_ci_device)&&stream.hardware_ci_device>=0?stream.hardware_ci_device:0}">
+          <label>${graphicsText('Физический CI-слот','Physical CI slot','Fizički CI utor','Physischer CI-Schacht')}</label>
+          <input id="streamHardwareCiSlot" type="number" min="0" max="31" step="1" value="${Number.isInteger(stream.hardware_ci_slot)&&stream.hardware_ci_slot>=0?stream.hardware_ci_slot:0}">
           <label>${graphicsText('Лимит программ CAM','CAM service limit','Ograničenje servisa CAM','CAM-Programmlimit')}</label>
           <input id="streamHardwareCiLimit" type="number" min="1" max="16" step="1" value="${Number.isInteger(stream.hardware_ci_limit)&&stream.hardware_ci_limit>=1?stream.hardware_ci_limit:1}">
-          <small class="field-help">${graphicsText('Все каналы одного CA-устройства должны иметь одинаковый лимит и транспондер. Начните с 1, увеличивайте только при поддержке CAM. CI+ через VDR отдельно.','Same CA device requires same transponder and limit. Start at 1; increase only if CAM supports it. CI+ via VDR is separate.','Isti CA uređaj zahtijeva isti transponder i limit. Počnite s 1. CI+ preko VDR odvojeno.','Gleiches CA-Gerät: gleicher Transponder und Limit. Mit 1 beginnen. CI+ über VDR separat.')}</small>
+          <small class="field-help">${graphicsText('Каналы одного слота должны иметь одинаковый лимит. Все слоты CA-устройства — один транспондер. Начните с 1, увеличивайте только при поддержке CAM. CI+ через VDR отдельно.','Same slot requires same limit. All slots on one CA device require same transponder. Start at 1; increase only if CAM supports it. CI+ via VDR is separate.','Isti utor zahtijeva isti limit; svi utori CA uređaja isti transponder. Počnite s 1. CI+ preko VDR odvojeno.','Je Schacht gleiches Limit, je CA-Gerät gleicher Transponder. Mit 1 beginnen. CI+ über VDR separat.')}</small>
         </div>
         <div class="form-row full edit-section" id="streamCiPlusRow" style="display:${caMode==='ciplus'?'':'none'}">
           <div class="edit-section-head"><span>DVB-CI+ / VDR</span><small>VDR streamdev</small></div>
@@ -12359,10 +12362,12 @@ function saveStream(id) {
       }
     }
   }
-  let hardwareCiDevice=-1,hardwareCiLimit=1;
+  let hardwareCiDevice=-1,hardwareCiLimit=1,hardwareCiSlot=0;
   if(selectedCaMode==='hardwareci'){
     hardwareCiDevice=Number(document.getElementById('streamHardwareCiDevice')?.value);
     hardwareCiLimit=Number(document.getElementById('streamHardwareCiLimit')?.value);
+    hardwareCiSlot=Number(document.getElementById('streamHardwareCiSlot')?.value);
+    if(!Number.isInteger(hardwareCiSlot)||hardwareCiSlot<0||hardwareCiSlot>31){uiError('Hardware CI slot: 0–31');return;}
     if(!Number.isInteger(hardwareCiLimit)||hardwareCiLimit<1||hardwareCiLimit>16){uiError(graphicsText('Лимит CAM: 1–16','CAM limit: 1–16','CAM limit: 1–16','CAM-Limit: 1–16'));return;}
     const sid=Number(document.getElementById('streamInputServiceId')?.value);
     if(!selectedInputUri.toLowerCase().startsWith('dvb://')||!Number.isInteger(hardwareCiDevice)||hardwareCiDevice<0||hardwareCiDevice>255||!Number.isInteger(sid)||sid<1||sid>65535||document.getElementById('streamBackupInput')?.value.trim()||document.getElementById('streamTestPattern')?.checked){
@@ -12502,6 +12507,7 @@ function saveStream(id) {
     conditional_access_client: selectedConditionalAccessClient,
     hardware_ci_device: hardwareCiDevice,
     hardware_ci_limit: hardwareCiLimit,
+    hardware_ci_slot: hardwareCiSlot,
     ca_ecm_pid: caEcmPid
   };
   const existingIndex = state.streams.findIndex(s=>s.id===id);
@@ -13471,7 +13477,7 @@ async function openHardwareCiModal(){
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
     openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2>'+
-      '<p class="field-help">'+l('Этап диагностики. Обнаружение устройств не открывает CI и не меняет вещание. Управление CAM и декодирование пока не включены.','Diagnostic stage. Inventory does not open CI devices or change streaming. CAM control and decoding are not enabled yet.','Dijagnostička faza. Popis ne otvara CI uređaje niti mijenja emitiranje. Upravljanje CAM-om i dekodiranje još nisu uključeni.','Diagnosephase. Die Inventur öffnet keine CI-Geräte und ändert keine Streams. CAM-Steuerung und Dekodierung sind noch nicht aktiviert.')+'</p>'+
+      '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
     list.forEach((d,i)=>{

@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <memory>
 #include <map>
+#include <tuple>
 namespace dvbstreamer5::media::hardware_ci {
 // Input is the aligned full MPTS from SharedDvbInputPool, before remapping.
 // Only CRC-valid current PAT and single-section PMT for the configured SID.
@@ -119,8 +120,8 @@ private:
 };
 class CamDeviceWorker {
 public:
-    CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit):
-        adapter_(adapter),device_(device),limit_(limit),admission_(std::move(tune),limit){}
+    CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot):
+        adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit){}
     ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
         std::lock_guard<std::mutex> l(mutex_);
@@ -143,7 +144,7 @@ public:
     unsigned limit()const{return limit_;}
     std::size_t count()const{std::lock_guard<std::mutex> l(mutex_);return clients_.size();}
 private:
-    int adapter_,device_;unsigned limit_;CamAdmission admission_;
+    int adapter_,device_;unsigned limit_,slot_;std::string tune_;CamAdmission admission_;
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::map<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
@@ -166,7 +167,7 @@ private:
     }
     static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
     void run(){
-        LinuxCiLink link;ServiceController cam(0,limit_);std::string e;
+        LinuxCiLink link;ServiceController cam(static_cast<std::uint8_t>(slot_),limit_);std::string e;
         // Wait for a valid PMT before opening the shared physical device.
         while(!shutdown_){
             bool have=false;
@@ -179,9 +180,9 @@ private:
             if(have)break;sleep();
         }
         if(shutdown_)return;
-        if(!link.open(adapter_,device_,e)||!cam.start(ciNow())){failAll(e.empty()?"CAM start failed":e);return;}
+        if(!link.open(adapter_,device_,e,slot_,tune_)||!cam.start(ciNow())){link.close();failAll(e.empty()?"CAM start failed":e);return;}
         while(!shutdown_){
-            if(!link.pump(cam,ciNow(),e)){failAll(e);return;}
+            if(!link.pump(cam,ciNow(),e)){link.close();failAll(e);return;}
             const auto now=ciNow();
             auto list=clients();
             // Releases have priority over additions/updates. No service is
@@ -233,16 +234,16 @@ private:
 };
 class StreamCam {
 public:
-    StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1):
-        adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),c_(std::make_shared<CamClient>(sid)){}
+    StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1,unsigned slot=0):
+        adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),slot_(slot),c_(std::make_shared<CamClient>(sid)){}
     ~StreamCam(){stop();}
     StreamCam(const StreamCam&)=delete;StreamCam& operator=(const StreamCam&)=delete;
     bool start(std::string& error,std::function<void(const std::string&)> onFailure={}){
-        if(worker_||c_->stop){error="CAM already started or stopped";return false;}
+        if(worker_||c_->stop||slot_>=32){error="CAM already started, stopped or invalid slot";return false;}
         c_->onFailure=std::move(onFailure);
         std::lock_guard<std::mutex> lock(registryMutex());
-        auto& entry=registry()[{adapter_,device_}];auto worker=entry.lock();
-        if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_);entry=worker;}
+        auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
+        if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_);entry=worker;}
         if(!worker->attach(c_,tune_,limit_,error))return false;
         worker_=std::move(worker);return true;
     }
@@ -266,12 +267,12 @@ public:
         std::lock_guard<std::mutex> l(c_->mutex);
         Json::Value v(Json::objectValue);v["status"]=c_->status;v["error"]=c_->error;
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
-        v["forwarding"]=forwarding();v["service_limit"]=limit_;return v;
+        v["forwarding"]=forwarding();v["service_limit"]=limit_;v["slot"]=slot_;return v;
     }
 private:
-    int adapter_,device_;std::string tune_;unsigned limit_;std::shared_ptr<CamClient> c_;
+    int adapter_,device_;std::string tune_;unsigned limit_,slot_;std::shared_ptr<CamClient> c_;
     std::shared_ptr<CamDeviceWorker> worker_;
-    using Registry=std::map<std::pair<int,int>,std::weak_ptr<CamDeviceWorker>>;
+    using Registry=std::map<std::tuple<int,int,unsigned>,std::weak_ptr<CamDeviceWorker>>;
     static Registry& registry(){static Registry r;return r;}
     static std::mutex& registryMutex(){static std::mutex m;return m;}
 };

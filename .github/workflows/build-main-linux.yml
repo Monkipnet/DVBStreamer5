@@ -487,6 +487,7 @@ jobs:
             dvbstreamer5_hardware_ci_service_test \
             dvbstreamer5_hardware_ci_stream_test \
             dvbstreamer5_hardware_ci_multi_test \
+            dvbstreamer5_hardware_ci_slot_test \
             dvbstreamer5_docx_import_test \
             dvbstreamer5_source_pcr_config_test \
             dvbstreamer5_ca_parallel_test \

@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <linux/dvb/ca.h>
 #include <sys/ioctl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -51,7 +52,7 @@ inline std::vector<Device> devices(const std::filesystem::path& root="/dev/dvb")
 }
 inline Json::Value inventory(){
     Json::Value result(Json::objectValue);result["devices"]=Json::Value(Json::arrayValue);
-    result["control_supported"]=false;result["ci_plus_supported"]=false;
+    result["control_supported"]=false;result["experimental_link_control"]=true;result["ci_plus_supported"]=false;
     for(const auto& d:devices()){
         Json::Value v(Json::objectValue);v["adapter"]=d.adapter;v["device"]=d.index;v["path"]=d.path;
         v["status"]="detected";result["devices"].append(v);
@@ -70,6 +71,7 @@ inline Json::Value probe(int adapter,int index){
     const int fd=::open(it->path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0){result["status"]="open_failed";result["errno"]=errno;return result;}
     struct Guard{int fd;~Guard(){::close(fd);}} guard{fd};
+    if(::flock(fd,LOCK_EX|LOCK_NB)!=0){result["status"]="busy_or_lock_unsupported";result["errno"]=errno;return result;}
     struct stat st{};
     if(::fstat(fd,&st)!=0||!S_ISCHR(st.st_mode)){result["status"]="invalid_device";return result;}
     ca_caps_t caps{};

@@ -810,7 +810,7 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
 
     const bool hardwareCi=streamConfig.hardwareCiDevice>=0;
     if(streamConfig.hardwareCiDevice < -1 || streamConfig.hardwareCiDevice>255 ||
-       (hardwareCi&&(streamConfig.hardwareCiLimit<1||streamConfig.hardwareCiLimit>16)) ||
+       (hardwareCi&&(streamConfig.hardwareCiLimit<1||streamConfig.hardwareCiLimit>16||streamConfig.hardwareCiSlot<0||streamConfig.hardwareCiSlot>31)) ||
        (hardwareCi && (!DvbSatellite::isDvbUri(streamConfig.inputUri)||streamConfig.testPattern||
         !streamConfig.conditionalAccessClient.empty()||streamConfig.inputServiceId==0||
         streamConfig.inputServiceId>65535||!streamConfig.backupInputUri.empty()||vdrCiPlusInput))){
@@ -1818,7 +1818,7 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
         }
         state->hardwareCi=std::make_shared<dvbstreamer5::media::hardware_ci::StreamCam>(
             dvbParams.adapter,streamConfig.hardwareCiDevice,static_cast<std::uint16_t>(streamConfig.inputServiceId),
-            dvbstreamer5::media::network::sharedDvbTransponderKey(relay.dvbTuneConfig),static_cast<unsigned>(streamConfig.hardwareCiLimit));
+            dvbstreamer5::media::network::sharedDvbTransponderKey(relay.dvbTuneConfig),static_cast<unsigned>(streamConfig.hardwareCiLimit),static_cast<unsigned>(streamConfig.hardwareCiSlot));
     }
 
     // V534: each T2-MI tile subscribes only to its outer PID. The physical

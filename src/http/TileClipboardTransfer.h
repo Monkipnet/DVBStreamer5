@@ -61,6 +61,7 @@ inline Json::Value scrubStream(Json::Value tile, Json::Value& warnings) {
     tile["conditional_access_client"] = "";
     tile["hardware_ci_device"] = -1;
     tile["hardware_ci_limit"] = 1;
+    tile["hardware_ci_slot"] = 0;
     tile["interface_address"] = "";
     tile["input_interface_address"] = "";
     tile["stream_auth_mode"] = "inherit";

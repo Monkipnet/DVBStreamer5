@@ -574,6 +574,10 @@ StreamConfig StreamConfig::fromJson(const Json::Value& root) {
     config.xmltvChannelId = root.get("xmltv_channel_id", "").asString().substr(0, 256);
     config.tvgId = root.get("tvg_id", "").asString().substr(0, 128);
     config.conditionalAccessClient = root.get("conditional_access_client", "").asString();
+    if(root.isMember("hardware_ci_slot")){
+        const auto& slot=root["hardware_ci_slot"];
+        config.hardwareCiSlot=slot.isInt()&&slot.asInt()>=0&&slot.asInt()<=31?slot.asInt():-1;
+    }
     if(root.isMember("hardware_ci_limit")){
         const auto& limit=root["hardware_ci_limit"];
         config.hardwareCiLimit=limit.isInt()&&limit.asInt()>=1&&limit.asInt()<=16?limit.asInt():0;
@@ -708,6 +712,7 @@ Json::Value StreamConfig::toJson() const {
     root["conditional_access_client"] = conditionalAccessClient;
     root["hardware_ci_device"] = hardwareCiDevice;
     root["hardware_ci_limit"] = hardwareCiLimit;
+    root["hardware_ci_slot"] = hardwareCiSlot;
     root["ca_ecm_pid"] = caEcmPidOverride;
     Json::Value extraOutputs(Json::arrayValue);
     for (const auto& output : additionalOutputs) {
