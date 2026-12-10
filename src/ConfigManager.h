@@ -159,6 +159,7 @@ struct StreamConfig {
     std::string tvgId;
     std::string conditionalAccessClient;
     int hardwareCiDevice = -1; // -1 disabled, otherwise caN on the input adapter
+    int hardwareCiLimit = 1; // same value for every service on the CA device
     // -1: inherit shared CAM settings; 0: TSDecrypt auto; 1..8190: fixed PID.
     int caEcmPidOverride = -1;
     std::vector<StreamOutputConfig> additionalOutputs;

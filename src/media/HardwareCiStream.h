@@ -5,6 +5,9 @@
 #include <mutex>
 #include <functional>
 #include <thread>
+#include <condition_variable>
+#include <memory>
+#include <map>
 namespace dvbstreamer5::media::hardware_ci {
 // Input is the aligned full MPTS from SharedDvbInputPool, before remapping.
 // Only CRC-valid current PAT and single-section PMT for the configured SID.
@@ -79,92 +82,197 @@ public:
 private:
     std::uint16_t sid_,pid_=0x1fff;Section pat_,pmtSection_;Bytes pmt_;std::vector<std::uint16_t> pids_;
 };
+
+// Per-channel data only. The shared device worker owns all CA I/O.
+struct CamClient {
+    explicit CamClient(std::uint16_t id):sid(id),table(id){}
+    const std::uint16_t sid;ProgramTable table;mutable std::mutex mutex;
+    Bytes selected;ScramblingSample sample;unsigned clearRun=0;
+    std::atomic<bool> stop{false},failed{false},forward{false},detached{false};
+    std::string status="waiting_pmt",error;
+    std::function<void(const std::string&)> onFailure;
+    std::uint64_t attachedAt=0,selectionAt=0,missingSince=0;
+    bool forwarding()const{return forward&&!failed&&!stop;}
+    void fail(const std::string& why){
+        if(failed.exchange(true))return;
+        forward=false;
+        {std::lock_guard<std::mutex> lock(mutex);error=why;status="error";}
+        if(!stop&&onFailure)try{onFailure(why);}catch(...){}
+    }
+};
+inline std::uint64_t ciNow(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+// Admission is deterministic and independent of hardware. A CA node is bound
+// to one canonical frontend/transponder and one configured capacity.
+class CamAdmission {
+public:
+    CamAdmission(std::string tune,unsigned limit):tune_(std::move(tune)),limit_(limit){}
+    bool add(const std::string& tune,unsigned limit,std::uint16_t sid,std::string& e){
+        if(tune!=tune_||limit!=limit_){e="CAM transponder or service limit differs";return false;}
+        if(!sid||ids_.count(sid)){e="CAM service already reserved or invalid";return false;}
+        if(ids_.size()>=limit_){e="CAM service limit reached";return false;}
+        ids_.emplace(sid,true);return true;
+    }
+    void remove(std::uint16_t sid){ids_.erase(sid);}
+    std::size_t size()const{return ids_.size();}
+private:
+    std::string tune_;unsigned limit_;std::map<std::uint16_t,bool> ids_;
+};
+class CamDeviceWorker {
+public:
+    CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit):
+        adapter_(adapter),device_(device),limit_(limit),admission_(std::move(tune),limit){}
+    ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
+    bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
+        if(!admission_.add(tune,limit,c->sid,e))return false;
+        c->attachedAt=ciNow();clients_.emplace(c->sid,c);
+        if(!thread_.joinable()){
+            try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){failAll(e.what());}catch(...){failAll("CAM worker exception");}});}
+            catch(const std::exception& ex){clients_.erase(c->sid);admission_.remove(c->sid);e=ex.what();return false;}
+        }
+        return true;
+    }
+    void detach(const std::shared_ptr<CamClient>& c)noexcept{
+        c->stop=true;c->forward=false;
+        std::unique_lock<std::mutex> l(mutex_);
+        // Device operations run outside mutex. A faulty blocking driver may
+        // delay shutdown; never release tuner ownership before CA release.
+        condition_.wait(l,[&]{return c->detached.load()||dead_.load();});
+    }
+    unsigned limit()const{return limit_;}
+    std::size_t count()const{std::lock_guard<std::mutex> l(mutex_);return clients_.size();}
+private:
+    int adapter_,device_;unsigned limit_;CamAdmission admission_;
+    mutable std::mutex mutex_;std::condition_variable condition_;
+    std::map<std::uint16_t,std::shared_ptr<CamClient>> clients_;
+    std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
+    std::vector<std::shared_ptr<CamClient>> clients()const{
+        std::lock_guard<std::mutex> l(mutex_);std::vector<std::shared_ptr<CamClient>> v;
+        for(const auto& p:clients_)v.push_back(p.second);return v;
+    }
+    void remove(const std::shared_ptr<CamClient>& c){
+        {std::lock_guard<std::mutex> l(mutex_);
+            clients_.erase(c->sid);admission_.remove(c->sid);c->detached=true;}
+        condition_.notify_all();
+    }
+    void failAll(const std::string& why){
+        std::vector<std::shared_ptr<CamClient>> v;
+        {std::lock_guard<std::mutex> l(mutex_);dead_=true;
+            for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
+            clients_.clear();}
+        condition_.notify_all();
+        for(auto& c:v)c->fail(why);
+    }
+    static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+    void run(){
+        LinuxCiLink link;ServiceController cam(0,limit_);std::string e;
+        // Wait for a valid PMT before opening the shared physical device.
+        while(!shutdown_){
+            bool have=false;
+            for(auto& c:clients()){
+                if(c->stop||c->failed){remove(c);continue;}
+                bool valid=false;{std::lock_guard<std::mutex> l(c->mutex);valid=!c->table.pmt().empty();}
+                have=have||valid;
+                if(!valid&&ciNow()-c->attachedAt>=15000){c->fail("PMT timeout");remove(c);}
+            }
+            if(have)break;sleep();
+        }
+        if(shutdown_)return;
+        if(!link.open(adapter_,device_,e)||!cam.start(ciNow())){failAll(e.empty()?"CAM start failed":e);return;}
+        while(!shutdown_){
+            if(!link.pump(cam,ciNow(),e)){failAll(e);return;}
+            const auto now=ciNow();
+            auto list=clients();
+            // Releases have priority over additions/updates. No service is
+            // removed from admission until its CA_PMT release is acknowledged.
+            for(auto& c:list){
+                if(!c->stop&&!c->failed)continue;
+                if(!cam.contains(c->sid)){remove(c);continue;}
+                if(cam.canChange())cam.stopProgram(c->sid);
+            }
+            for(auto& c:list){
+                if(c->detached||c->stop||c->failed)continue;
+                Bytes pmt,selected;unsigned clear=0;std::uint64_t at=0;
+                {std::lock_guard<std::mutex> l(c->mutex);
+                    pmt=c->table.pmt();selected=c->selected;clear=c->clearRun;at=c->selectionAt;
+                    if(!cam.ready())c->status="discovering_cam";
+                }
+                if(pmt.empty()){
+                    if(!c->missingSince)c->missingSince=now;
+                    if(now-c->missingSince>=15000)c->fail("PMT timeout");
+                    continue;
+                }
+                c->missingSince=0;
+                if(!cam.ready())continue;
+                if(pmt!=selected){
+                    if(!cam.canChange())continue;
+                    if(!(cam.contains(c->sid)?cam.update(pmt,e):cam.select(pmt,e))){c->fail(e);continue;}
+                    {std::lock_guard<std::mutex> l(c->mutex);c->selected=pmt;c->sample=ScramblingSample{};
+                        c->clearRun=0;c->selectionAt=now;c->forward=false;c->status="waiting_clear_ts";}
+                    continue;
+                }
+                if(at&&!c->forward&&clear>=20&&!c->stop){
+                    std::lock_guard<std::mutex> l(c->mutex);
+                    if(c->table.pmt()==c->selected&&c->clearRun>=20&&!c->stop){c->forward=true;c->status="clear_ts_observed";}
+                }
+                if(at&&!c->forward&&now-at>=20000)c->fail("No clear selected TS payload after CAM request");
+            }
+            sleep();
+        }
+        // Last owner detached; close transport without resetting physical CAM.
+        const auto until=ciNow()+2000;
+        bool requested=false;
+        while(ciNow()<until&&!cam.closed()){
+            if(cam.canChange()&&cam.program())cam.stopProgram();
+            if(!cam.program()&&!requested)requested=cam.requestClose();
+            if(!link.pump(cam,ciNow(),e))break;
+            sleep();
+        }
+    }
+};
 class StreamCam {
 public:
-    StreamCam(int adapter,int device,std::uint16_t sid):adapter_(adapter),device_(device),table_(sid){}
+    StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1):
+        adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),c_(std::make_shared<CamClient>(sid)){}
     ~StreamCam(){stop();}
     StreamCam(const StreamCam&)=delete;StreamCam& operator=(const StreamCam&)=delete;
     bool start(std::string& error,std::function<void(const std::string&)> onFailure={}){
-        if(thread_.joinable()){error="CAM worker already started";return false;}
-        onFailure_=std::move(onFailure);
-        try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){fail(e.what());}catch(...){fail("CAM worker exception");}});}
-        catch(const std::exception& e){error=e.what();return false;}return true;
+        if(worker_||c_->stop){error="CAM already started or stopped";return false;}
+        c_->onFailure=std::move(onFailure);
+        std::lock_guard<std::mutex> lock(registryMutex());
+        auto& entry=registry()[{adapter_,device_}];auto worker=entry.lock();
+        if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_);entry=worker;}
+        if(!worker->attach(c_,tune_,limit_,error))return false;
+        worker_=std::move(worker);return true;
     }
-    void requestStop() noexcept {stop_=true;forward_=false;}
-    void stop() noexcept {requestStop();if(thread_.joinable())thread_.join();}
-    // Subscriber thread only. Never perform CA device I/O here.
+    void requestStop() noexcept {c_->stop=true;c_->forward=false;}
+    void stop() noexcept {requestStop();if(worker_){worker_->detach(c_);worker_.reset();}}
     bool observe(const std::uint8_t* data,std::size_t size){
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> l(c_->mutex);
         for(std::size_t i=0;i+188<=size;i+=188){
-            table_.push(data+i);
-            if(!selected_.empty()&&table_.pmt()!=selected_){
-                changed_=true;forward_=false;
-            }
-            if(selected_.empty()||changed_)continue;
-            const auto oldClear=sample_.clear,oldScrambled=sample_.scrambled;
-            sample_.observe(data+i,188,table_.pids());
-            if(sample_.scrambled!=oldScrambled)clearRun_=0;
-            else if(sample_.clear!=oldClear&&clearRun_<20)++clearRun_;
+            c_->table.push(data+i);
+            if(c_->selected.empty()||c_->table.pmt()!=c_->selected){c_->clearRun=0;c_->forward=false;continue;}
+            const auto oldClear=c_->sample.clear,oldScrambled=c_->sample.scrambled;
+            c_->sample.observe(data+i,188,c_->table.pids());
+            if(c_->sample.scrambled!=oldScrambled)c_->clearRun=0;
+            else if(c_->sample.clear!=oldClear&&c_->clearRun<20)++c_->clearRun;
         }
-        return !failed_&&!stop_;
+        return !c_->failed&&!c_->stop;
     }
-    bool forwarding()const{return forward_&&!failed_&&!stop_;}
-    std::string error()const{std::lock_guard<std::mutex> lock(mutex_);return error_;}
+    bool forwarding()const{return c_->forwarding();}
+    std::string error()const{std::lock_guard<std::mutex> l(c_->mutex);return c_->error;}
     Json::Value snapshot()const{
-        std::lock_guard<std::mutex> lock(mutex_);
-        Json::Value v(Json::objectValue);v["status"]=status_;v["error"]=error_;
-        v["clear_packets"]=Json::UInt64(sample_.clear);v["scrambled_packets"]=Json::UInt64(sample_.scrambled);
-        v["forwarding"]=forwarding();return v;
+        std::lock_guard<std::mutex> l(c_->mutex);
+        Json::Value v(Json::objectValue);v["status"]=c_->status;v["error"]=c_->error;
+        v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
+        v["forwarding"]=forwarding();v["service_limit"]=limit_;return v;
     }
 private:
-    int adapter_,device_;ProgramTable table_;mutable std::mutex mutex_;
-    Bytes selected_;ScramblingSample sample_;bool changed_=false;unsigned clearRun_=0;
-    std::atomic<bool> stop_{false},failed_{false},forward_{false};
-    std::thread thread_;std::function<void(const std::string&)> onFailure_;std::string status_="waiting_pmt",error_;
-    static std::uint64_t now(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
-    static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
-    void fail(const std::string& why){{std::lock_guard<std::mutex> lock(mutex_);error_=why;status_="error";failed_=true;forward_=false;}if(!stop_&&onFailure_)try{onFailure_(why);}catch(...){}}
-    void status(const std::string& s){std::lock_guard<std::mutex> lock(mutex_);status_=s;}
-    void run(){
-        const auto begin=now();Bytes pmt;
-        while(!stop_){
-            {std::lock_guard<std::mutex> lock(mutex_);pmt=table_.pmt();}
-            if(!pmt.empty())break;
-            if(now()-begin>=15000){fail("PMT timeout");return;}sleep();
-        }
-        if(stop_)return;
-        LinuxCiLink link;ServiceController cam;std::string e;
-        status("opening_cam");
-        if(!link.open(adapter_,device_,e)||!cam.start(now())){fail(e.empty()?"CAM start failed":e);return;}
-        status("discovering_cam");
-        std::uint64_t selectionAt=0;
-        while(!stop_){
-            if(!link.pump(cam,now(),e)){fail(e);return;}
-            if(!selectionAt&&cam.ready()){
-                if(!cam.select(pmt,e)){fail(e);return;}
-                {std::lock_guard<std::mutex> lock(mutex_);selected_=pmt;sample_=ScramblingSample{};clearRun_=0;}
-                selectionAt=now();status("waiting_clear_ts");
-            }
-            if(selectionAt){
-                bool changed,clear;
-                {std::lock_guard<std::mutex> lock(mutex_);changed=changed_;clear=clearRun_>=20;}
-                if(changed){fail("PMT changed; restart CI channel");break;}
-                if(!forward_&&clear&&!stop_){forward_=true;status("clear_ts_observed");}
-                if(!forward_&&now()-selectionAt>=20000){fail("No clear selected TS payload after CAM request");break;}
-            }
-            sleep();
-        }
-        forward_=false;
-        // Best effort graceful release. No reset of physical CAM on failure.
-        const auto until=now()+2000;
-        if(cam.program())cam.stopProgram();
-        bool requested=false;
-        while(now()<until&&!cam.closed()){
-            if(!cam.program()&&!requested)requested=cam.requestClose();
-            if(!link.pump(cam,now(),e))break;
-            sleep();
-        }
-        if(!failed_)status("stopped");
-    }
+    int adapter_,device_;std::string tune_;unsigned limit_;std::shared_ptr<CamClient> c_;
+    std::shared_ptr<CamDeviceWorker> worker_;
+    using Registry=std::map<std::pair<int,int>,std::weak_ptr<CamDeviceWorker>>;
+    static Registry& registry(){static Registry r;return r;}
+    static std::mutex& registryMutex(){static std::mutex m;return m;}
 };
 } // namespace

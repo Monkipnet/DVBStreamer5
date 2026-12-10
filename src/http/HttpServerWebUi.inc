@@ -6234,6 +6234,7 @@ function streamTileStructureSignature(stream) {
     epg_enabled: stream.epg_enabled === true,
     conditional_access_client: stream.conditional_access_client,
     hardware_ci_device: stream.hardware_ci_device,
+    hardware_ci_limit: stream.hardware_ci_limit,
     ci_plus_input: stream.ci_plus_input === true,
     ci_plus_backend: stream.ci_plus_backend || '',
     activation_mode: stream.activation_mode || 'online',
@@ -11687,7 +11688,9 @@ function openStreamForm(stream) {
           <div class="edit-section-head">Hardware CI / CAM (experimental)</div>
           <label>${graphicsText('Номер CA-устройства на входном DVB-адаптере','CA device index on input DVB adapter','Indeks CA uređaja na ulaznom DVB adapteru','CA-Geräteindex am DVB-Eingangsadapter')}</label>
           <input id="streamHardwareCiDevice" type="number" min="0" max="255" step="1" value="${Number.isInteger(stream.hardware_ci_device)&&stream.hardware_ci_device>=0?stream.hardware_ci_device:0}">
-          <small class="field-help">${graphicsText('Только один CAM и один сервис на CA_CI_LINK. Укажите входной SID. Резервный вход и T2-MI пока не поддерживаются.','Single-slot CA_CI_LINK and one service only. Set input SID. Backup input and T2-MI are not supported yet.','Samo jedan utor CA_CI_LINK i jedan servis. Unesite ulazni SID. Rezervni ulaz i T2-MI još nisu podržani.','Nur ein CA_CI_LINK-Schacht und ein Dienst. Eingangs-SID angeben. Kein Backup-Eingang oder T2-MI.')}</small>
+          <label>${graphicsText('Лимит программ CAM','CAM service limit','Ograničenje servisa CAM','CAM-Programmlimit')}</label>
+          <input id="streamHardwareCiLimit" type="number" min="1" max="16" step="1" value="${Number.isInteger(stream.hardware_ci_limit)&&stream.hardware_ci_limit>=1?stream.hardware_ci_limit:1}">
+          <small class="field-help">${graphicsText('Все каналы одного CA-устройства должны иметь одинаковый лимит и транспондер. Начните с 1, увеличивайте только при поддержке CAM. CI+ через VDR отдельно.','Same CA device requires same transponder and limit. Start at 1; increase only if CAM supports it. CI+ via VDR is separate.','Isti CA uređaj zahtijeva isti transponder i limit. Počnite s 1. CI+ preko VDR odvojeno.','Gleiches CA-Gerät: gleicher Transponder und Limit. Mit 1 beginnen. CI+ über VDR separat.')}</small>
         </div>
         <div class="form-row full edit-section" id="streamCiPlusRow" style="display:${caMode==='ciplus'?'':'none'}">
           <div class="edit-section-head"><span>DVB-CI+ / VDR</span><small>VDR streamdev</small></div>
@@ -12356,9 +12359,11 @@ function saveStream(id) {
       }
     }
   }
-  let hardwareCiDevice=-1;
+  let hardwareCiDevice=-1,hardwareCiLimit=1;
   if(selectedCaMode==='hardwareci'){
     hardwareCiDevice=Number(document.getElementById('streamHardwareCiDevice')?.value);
+    hardwareCiLimit=Number(document.getElementById('streamHardwareCiLimit')?.value);
+    if(!Number.isInteger(hardwareCiLimit)||hardwareCiLimit<1||hardwareCiLimit>16){uiError(graphicsText('Лимит CAM: 1–16','CAM limit: 1–16','CAM limit: 1–16','CAM-Limit: 1–16'));return;}
     const sid=Number(document.getElementById('streamInputServiceId')?.value);
     if(!selectedInputUri.toLowerCase().startsWith('dvb://')||!Number.isInteger(hardwareCiDevice)||hardwareCiDevice<0||hardwareCiDevice>255||!Number.isInteger(sid)||sid<1||sid>65535||document.getElementById('streamBackupInput')?.value.trim()||document.getElementById('streamTestPattern')?.checked){
       uiError(graphicsText('Hardware CI: требуется DVB-вход, номер CA 0–255, входной SID 1–65535, без резервного входа и тестового сигнала.','Hardware CI requires DVB, CA index 0–255, input SID 1–65535, no backup or test pattern.','Hardware CI zahtijeva DVB, CA indeks 0–255 i SID 1–65535, bez rezervnog ulaza.','Hardware CI benötigt DVB, CA-Index 0–255 und SID 1–65535, ohne Backup oder Testbild.'));return;
@@ -12496,6 +12501,7 @@ function saveStream(id) {
     xmltv_channel_id: document.getElementById('streamXmltvChannelId')?.value.trim() || '',
     conditional_access_client: selectedConditionalAccessClient,
     hardware_ci_device: hardwareCiDevice,
+    hardware_ci_limit: hardwareCiLimit,
     ca_ecm_pid: caEcmPid
   };
   const existingIndex = state.streams.findIndex(s=>s.id===id);

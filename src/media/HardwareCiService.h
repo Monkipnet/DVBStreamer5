@@ -2,12 +2,12 @@
 #include "media/HardwareCiSession.h"
 #include "media/HardwareCiCapmt.h"
 #include <deque>
+#include <map>
 namespace dvbstreamer5::media::hardware_ci {
-// Single-thread-owned, one program at a time. No device I/O in this class.
-// Caller must drive it on a dedicated control worker, never the TS reader.
+// One control-thread-owned session and one serial CA_PMT list per CAM.
 class ServiceController {
 public:
-    explicit ServiceController(std::uint8_t slot=0):transport_(slot){}
+    explicit ServiceController(std::uint8_t slot=0,unsigned limit=1):transport_(slot),limit_(std::clamp(limit,1U,16U)){}
     const session::Info& info()const{return sessions_.info();}
     const std::string& error()const{return error_;}
     bool ready()const{return error_.empty()&&sessions_.discoveryComplete()&&transport_.state()==transport::State::Active;}
@@ -15,28 +15,30 @@ public:
     const Bytes& pendingWrite()const{return wire_;}
     void written(){wire_.clear();}
     void disconnected(const std::string& reason){fail(reason);}
-    const session::CaPmtReply* reply()const{return hasReply_?&reply_:nullptr;}
-    std::uint16_t program()const{return program_;}
+    std::uint16_t program()const{return programs_.empty()?0:programs_.begin()->first;}
+    std::size_t programCount()const{return programs_.size();}
+    bool contains(std::uint16_t sid)const{return programs_.count(sid)!=0;}
+    bool canChange()const{return ready()&&!closing_&&!stopping_&&queue_.empty()&&wire_.empty()&&transport_.canSend();}
+    const session::CaPmtReply* reply()const{return reply(program());}
+    const session::CaPmtReply* reply(std::uint16_t sid)const{
+        const auto it=programs_.find(sid);
+        return it!=programs_.end()&&it->second.hasReply?&it->second.reply:nullptr;
+    }
     bool start(std::uint64_t now){
         if(started_)return false;
         started_=true;startedAt_=now;return consume(transport_.start(now),now);
     }
-    bool select(const Bytes& pmt,std::string& error){
-        if(!ready()||closing_||program_||!queue_.empty()){error="CAM unavailable or program already selected";return false;}
-        Bytes a;if(!caPmt(pmt,3,1,a,error,&info().caids))return false;
-        Bytes release;if(!caPmt(pmt,5,4,release,error,&info().caids))return false;
-        const auto id=sessions_.sessionFor(session::ConditionalAccess);
-        Bytes message{0x90,2};session::put16(message,id);message.insert(message.end(),a.begin(),a.end());
-        release_={0x90,2};session::put16(release_,id);release_.insert(release_.end(),release.begin(),release.end());
-        program_=session::get16(pmt,3);version_=pmt[5]&0x3f;caSession_=id;
-        hasReply_=false;queue_.push_back(std::move(message));error.clear();return true;
-    }
-    bool stopProgram(){
-        if(!ready()||!program_||release_.empty()||stopping_||closing_)return false;
-        queue_.push_back(release_);stopping_=true;hasReply_=false;return true;
+    bool select(const Bytes& pmt,std::string& error){return change(pmt,false,error);}
+    bool update(const Bytes& pmt,std::string& error){return change(pmt,true,error);}
+    bool stopProgram(){return stopProgram(program());}
+    bool stopProgram(std::uint16_t sid){
+        if(!canChange())return false;
+        auto it=programs_.find(sid);
+        if(it==programs_.end())return false;
+        queue_.push_back(it->second.release);stopping_=sid;it->second.hasReply=false;return true;
     }
     bool requestClose(){
-        if(program_||stopping_||!queue_.empty()||!error_.empty())return false;
+        if(!programs_.empty()||stopping_||!queue_.empty()||!error_.empty())return false;
         closing_=true;return true;
     }
     bool receive(const Bytes& record,std::uint64_t now){
@@ -51,15 +53,15 @@ public:
             if(now>=wireAt_&&now-wireAt_>=5000)return fail("CAM write timeout");
             return true;
         }
-        if(program_&&(!ready()||sessions_.sessionFor(session::ConditionalAccess)!=caSession_))return fail("CAM CA session lost");
+        if(!programs_.empty()&&(!ready()||sessions_.sessionFor(session::ConditionalAccess)!=caSession_))return fail("CAM CA session lost");
         if(transport_.canSend()){
             if(!queue_.empty()){
                 auto p=std::move(queue_.front());queue_.pop_front();
                 return consume(transport_.send(p,now),now);
             }
             if(stopping_){
-                // Transport acknowledgment only; not proof CAM released service.
-                stopping_=false;program_=0;caSession_=0;release_.clear();hasReply_=false;
+                programs_.erase(stopping_);stopping_=0;
+                if(programs_.empty())caSession_=0;
             }
             if(closing_)return consume(transport_.close(now),now);
         }
@@ -67,15 +69,31 @@ public:
         return consume(transport_.tick(now),now);
     }
 private:
-    transport::Connection transport_;session::Manager sessions_;
-    std::deque<Bytes> queue_;Bytes wire_,release_;std::string error_;
+    struct Program {Bytes release;std::uint8_t version=0;bool hasReply=false;session::CaPmtReply reply;};
+    transport::Connection transport_;session::Manager sessions_;unsigned limit_;
+    std::map<std::uint16_t,Program> programs_;
+    std::deque<Bytes> queue_;Bytes wire_;std::string error_;
     std::uint64_t startedAt_=0,wireAt_=0;
-    std::uint16_t program_=0,caSession_=0;std::uint8_t version_=0;
-    bool started_=false,closing_=false,stopping_=false,hasReply_=false;
-    session::CaPmtReply reply_;
+    std::uint16_t stopping_=0,caSession_=0;
+    bool started_=false,closing_=false;
+    bool change(const Bytes& pmt,bool updating,std::string& error){
+        if(!canChange()||pmt.size()<8){error="CAM busy or invalid PMT";return false;}
+        const auto sid=session::get16(pmt,3);
+        if(updating!=contains(sid)||(!updating&&programs_.size()>=limit_)){
+            error="CAM program duplicate, absent or limit reached";return false;
+        }
+        Bytes a,release;
+        const auto management=updating?5:programs_.empty()?3:4;
+        if(!caPmt(pmt,management,1,a,error,&info().caids)||!caPmt(pmt,5,4,release,error,&info().caids))return false;
+        const auto id=sessions_.sessionFor(session::ConditionalAccess);
+        auto wrap=[&](const Bytes& data){Bytes m{0x90,2};session::put16(m,id);m.insert(m.end(),data.begin(),data.end());return m;};
+        Program p;p.release=wrap(release);p.version=pmt[5]&0x3f;
+        programs_[sid]=std::move(p);caSession_=id;
+        queue_.push_back(wrap(a));error.clear();return true;
+    }
     bool fail(const std::string& why){
-        error_=why;transport_.reset();sessions_.reset();wire_.clear();queue_.clear();release_.clear();
-        program_=0;caSession_=0;hasReply_=false;return false;
+        error_=why;transport_.reset();sessions_.reset();wire_.clear();queue_.clear();
+        programs_.clear();stopping_=0;caSession_=0;return false;
     }
     bool consume(transport::Result r,std::uint64_t now){
         if(!r.error.empty())return fail(r.error);
@@ -84,10 +102,12 @@ private:
             if(!s.error.empty())return fail(s.error);
             if(queue_.size()+s.outgoing.size()>32)return fail("CAM session queue full");
             for(auto& p:s.outgoing)queue_.push_back(std::move(p));
-            for(auto& a:s.replies)
-                if(program_&&!stopping_&&a.program==program_&&(a.versionCurrent&0x3f)==version_){
-                    reply_=std::move(a);hasReply_=true;
+            for(auto& a:s.replies){
+                auto it=programs_.find(a.program);
+                if(it!=programs_.end()&&a.program!=stopping_&&(a.versionCurrent&0x3f)==it->second.version){
+                    it->second.reply=std::move(a);it->second.hasReply=true;
                 }
+            }
         }
         if(!r.write.empty()){wire_=std::move(r.write);wireAt_=now;}
         if(transport_.state()==transport::State::Idle){
