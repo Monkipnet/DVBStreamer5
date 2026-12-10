@@ -93,6 +93,12 @@ struct CamClient {
     std::string status="waiting_pmt",error;
     std::function<void(const std::string&)> onFailure;
     std::uint64_t attachedAt=0,selectionAt=0,missingSince=0;
+    std::uint64_t recoveryAttempts=0, scramblingRelapses=0;
+    void invalidateSelection(){
+        std::lock_guard<std::mutex> l(mutex);
+        forward=false;selected.clear();sample=ScramblingSample{};clearRun=0;selectionAt=0;
+        status="recovering_cam";++recoveryAttempts;
+    }
     bool forwarding()const{return forward&&!failed&&!stop;}
     void fail(const std::string& why){
         if(failed.exchange(true))return;
@@ -167,7 +173,7 @@ private:
     }
     static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
     void run(){
-        LinuxCiLink link;ServiceController cam(static_cast<std::uint8_t>(slot_),limit_);std::string e;
+        LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_);std::string e;
         // Wait for a valid PMT before opening the shared physical device.
         while(!shutdown_){
             bool have=false;
@@ -180,9 +186,33 @@ private:
             if(have)break;sleep();
         }
         if(shutdown_)return;
-        if(!link.open(adapter_,device_,e,slot_,tune_)||!cam.start(ciNow())){link.close();failAll(e.empty()?"CAM start failed":e);return;}
+        auto reconnect=[&](){
+            link.close();
+            const auto until=ciNow()+15000;
+            while(!shutdown_&&ciNow()<until){
+                bool wanted=false;
+                for(auto& c:clients()){
+                    if(c->stop||c->failed){remove(c);continue;}
+                    wanted=true;
+                }
+                if(!wanted)return false;
+                controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_);
+                if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow()))return true;
+                link.close();
+                for(unsigned i=0;i<25&&!shutdown_;++i)sleep();
+            }
+            return false;
+        };
+        if(!reconnect()){failAll(e.empty()?"CAM start failed":e);return;}
+        unsigned recoveries=0;
         while(!shutdown_){
-            if(!link.pump(cam,ciNow(),e)){link.close();failAll(e);return;}
+            if(!link.pump(*controller,ciNow(),e)){
+                for(auto& c:clients())c->invalidateSelection();
+                link.close();
+                if(++recoveries>3||!reconnect()){failAll(e.empty()?"CAM recovery exhausted":e);return;}
+                continue;
+            }
+            auto& cam=*controller;
             const auto now=ciNow();
             auto list=clients();
             // Releases have priority over additions/updates. No service is
@@ -222,6 +252,7 @@ private:
             sleep();
         }
         // Last owner detached; close transport without resetting physical CAM.
+        auto& cam=*controller;
         const auto until=ciNow()+2000;
         bool requested=false;
         while(ciNow()<until&&!cam.closed()){
@@ -256,7 +287,12 @@ public:
             if(c_->selected.empty()||c_->table.pmt()!=c_->selected){c_->clearRun=0;c_->forward=false;continue;}
             const auto oldClear=c_->sample.clear,oldScrambled=c_->sample.scrambled;
             c_->sample.observe(data+i,188,c_->table.pids());
-            if(c_->sample.scrambled!=oldScrambled)c_->clearRun=0;
+            if(c_->sample.scrambled!=oldScrambled){
+                c_->clearRun=0;
+                if(c_->forward.exchange(false)){
+                    ++c_->scramblingRelapses;c_->selectionAt=ciNow();c_->status="waiting_clear_ts";
+                }
+            }
             else if(c_->sample.clear!=oldClear&&c_->clearRun<20)++c_->clearRun;
         }
         return !c_->failed&&!c_->stop;
@@ -267,6 +303,8 @@ public:
         std::lock_guard<std::mutex> l(c_->mutex);
         Json::Value v(Json::objectValue);v["status"]=c_->status;v["error"]=c_->error;
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
+        v["recovery_attempts"]=Json::UInt64(c_->recoveryAttempts);v["scrambling_relapses"]=Json::UInt64(c_->scramblingRelapses);
+        v["adapter"]=adapter_;v["device"]=device_;v["sid"]=c_->sid;
         v["forwarding"]=forwarding();v["service_limit"]=limit_;v["slot"]=slot_;return v;
     }
 private:

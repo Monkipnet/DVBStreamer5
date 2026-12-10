@@ -1,0 +1,3 @@
+# V10.8.686 — bounded hardware CI recovery
+
+Worker retries initial CAM readiness for up to 15 seconds, with 500 ms spacing. After transport failure it closes its link, clears per-service selection and forwarding, rebuilds the controller and attempts reconnection, at most three recovery cycles per worker lifetime. Quarantined slots cannot be reused while another owner holds the physical CA device. No CA_RESET. Scrambling relapse immediately closes the forwarding gate and requires a fresh clear packet run. Per-stream snapshots expose adapter, CA device, SID, recovery attempts and scrambling relapses. Hardware verification is required; no CI+ authentication or driver TS routing added. Initial build/test status is not established.
