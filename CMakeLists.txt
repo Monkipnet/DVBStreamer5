@@ -606,6 +606,10 @@ add_executable(dvbstreamer5_hardware_ci_transport_test tests/test_hardware_ci_tr
 target_include_directories(dvbstreamer5_hardware_ci_transport_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME hardware_ci_transport_v680 COMMAND dvbstreamer5_hardware_ci_transport_test)
 
+add_executable(dvbstreamer5_hardware_ci_session_test tests/test_hardware_ci_session_v681.cpp)
+target_include_directories(dvbstreamer5_hardware_ci_session_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME hardware_ci_session_v681 COMMAND dvbstreamer5_hardware_ci_session_test)
+
 add_executable(dvbstreamer5_input_diag_test tests/test_input_stage_diagnostic_v644.cpp)
 target_include_directories(dvbstreamer5_input_diag_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME input_stage_diagnostic_v644 COMMAND dvbstreamer5_input_diag_test)
