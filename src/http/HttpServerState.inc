@@ -1550,6 +1550,12 @@ std::string HttpServer::currentState() {
             item["cc_errors"] = Json::UInt64(0);
             item["cc_errors_total"] = Json::UInt64(0);
         }
+        if(cfg.hardwareCiDevice>=0){
+            item["hardware_ci"]=Json::Value(Json::objectValue);
+            item["hardware_ci"]["status"]="offline";
+            if(snap.count(cfg.id)&&snap.at(cfg.id)&&snap.at(cfg.id)->hardwareCi)
+                item["hardware_ci"]=snap.at(cfg.id)->hardwareCi->snapshot();
+        }
         item["epg_enabled"] = cfg.epgEnabled;
         item["epg_available"] = false;
         item["epg_event_count"] = 0;

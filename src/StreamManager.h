@@ -24,6 +24,7 @@
 #include "media/NativePreviewHub.h"
 #include "media/NativeUdpRelay.h"
 #include "media/SharedDvbInputPool.h"
+#include "media/HardwareCiStream.h"
 #include "media/NativeHlsInput.h"
 #include "media/NativeHlsSegmenter.h"
 #include "media/NativeCmaf.h"
@@ -296,6 +297,7 @@ struct StreamState {
     std::atomic<uint64_t> outputTsClearPesStartsDelta{0};
 
     std::shared_ptr<dvbstreamer5::media::epg::DvbEpgCollector> epgCollector;
+    std::shared_ptr<dvbstreamer5::media::hardware_ci::StreamCam> hardwareCi;
     std::shared_ptr<DvbSubtitlePassthrough> dvbSubtitleMonitor;
     std::shared_ptr<DvbSubtitlePassthrough> outputMediaMonitor;
     std::string epgCacheKey;

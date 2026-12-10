@@ -807,8 +807,16 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
         (void)stopStream(streamConfig.id);
     }
 
+    const bool hardwareCi=streamConfig.hardwareCiDevice>=0;
+    if(streamConfig.hardwareCiDevice < -1 || streamConfig.hardwareCiDevice>255 ||
+       (hardwareCi && (!DvbSatellite::isDvbUri(streamConfig.inputUri)||streamConfig.testPattern||
+        !streamConfig.conditionalAccessClient.empty()||streamConfig.inputServiceId==0||
+        streamConfig.inputServiceId>65535||!streamConfig.backupInputUri.empty()||vdrCiPlusInput))){
+        if(error)*error="Hardware CI requires native DVB, explicit input SID, no software CA or backup";
+        return false;
+    }
     std::string caError;
-    if (!vdrCiPlusInput &&
+    if (!vdrCiPlusInput && !hardwareCi &&
         !CardManager::instance().reserveService(streamConfig, &caError)) {
         if (error) *error = caError.empty() ? "CAM reservation failed" : caError;
         return false;
@@ -1801,6 +1809,15 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
                   << " input_sid=auto" << std::endl;
     }
 
+    if(hardwareCi){
+        if(!sharedDvbInputSource||relay.t2miPid>=0){
+            if(error)*error="Hardware CI is not supported on T2-MI or non-DVB input";
+            return false;
+        }
+        state->hardwareCi=std::make_shared<dvbstreamer5::media::hardware_ci::StreamCam>(
+            dvbParams.adapter,streamConfig.hardwareCiDevice,static_cast<std::uint16_t>(streamConfig.inputServiceId));
+    }
+
     // V534: each T2-MI tile subscribes only to its outer PID. The physical
     // DVB input remains shared, but entire satellite MPTS must not be copied
     // to every inner-service relay (unlike a normal service prefilter,
@@ -2305,24 +2322,32 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
             if (!sharedDvbInputs.subscribe(
                     streamConfig.id,
                     relay.dvbTuneConfig,
-                    [relayPtr, sharedDvbPrefilter,
+                    [relayPtr, sharedDvbPrefilter, ci=state->hardwareCi,
                      epgCollector = state->epgCollector](
                         const std::uint8_t* data, std::size_t size) {
+                        if(ci){
+                            if(!ci->observe(data,size)){
+                                relayPtr->finishInput(ci->error().empty()?"Hardware CI stopped":ci->error());
+                                return false;
+                            }
+                            if(!ci->forwarding())return true;
+                        }
                         if (epgCollector) epgCollector->push(data, size);
                         if (sharedDvbPrefilter) {
                             return sharedDvbPrefilter->push(relayPtr, data, size);
                         }
                         return relayPtr->pushInput(data, size);
                     },
-                    [relayPtr](const std::string& finishError) {
+                    [relayPtr,ci=state->hardwareCi](const std::string& finishError) {
+                        if(ci)ci->requestStop();
                         relayPtr->finishInput(
                             finishError.empty()
                                 ? "shared DVB source stopped"
                                 : finishError);
                     },
                     sharedDvbError, false,
-                    sharedDvbPrefilter ? sharedDvbPrefilter->pidAdmission()
-                                      : t2miAdmission)) {
+                    hardwareCi ? nullptr : (sharedDvbPrefilter ? sharedDvbPrefilter->pidAdmission()
+                                      : t2miAdmission))) {
                 state->nativeRelay->stop();
                 for (auto& output : state->nativeSrtOutputs) if (output) output->stop();
                 if (state->nativeHlsSegmenter) state->nativeHlsSegmenter->stop();
@@ -2336,6 +2361,18 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
                 return false;
             }
         }
+    }
+
+    if(state->hardwareCi&&!state->hardwareCi->start(relayError,[weakRelay=std::weak_ptr<dvbstreamer5::media::network::NativeUdpRelay>(state->nativeRelay)](const std::string& why){
+        if(auto relay=weakRelay.lock())relay->finishInput(why);
+    })){
+        state->nativeRelay->requestStop();
+        sharedDvbInputs.unsubscribe(streamConfig.id);
+        state->nativeRelay->stop();
+        for(auto& output:state->nativeSrtOutputs)if(output)output->stop();
+        if(state->nativeHlsSegmenter)state->nativeHlsSegmenter->stop();
+        if(state->nativeCmafSegmenter)state->nativeCmafSegmenter->stop();
+        if(error)*error=relayError;return false;
     }
 
     if (state->nativeHlsInput) {
@@ -2992,6 +3029,7 @@ bool StreamManager::stopStream(const std::string& id) {
     // After the producer joins, finish relay teardown and detach the shared
     // DVB reader. requestStop() above already released any blocked producers.
     if (state->nativeRelay) state->nativeRelay->stop();
+    if(state->hardwareCi)state->hardwareCi->stop();
     sharedDvbInputs.unsubscribe(id);
     // V347: the monitor can sample nativeSrtOutputs while the old relay
     // winds down. Join it before moving those unique_ptrs into the parked

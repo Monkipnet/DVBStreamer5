@@ -6233,6 +6233,7 @@ function streamTileStructureSignature(stream) {
     service_id: stream.service_id,
     epg_enabled: stream.epg_enabled === true,
     conditional_access_client: stream.conditional_access_client,
+    hardware_ci_device: stream.hardware_ci_device,
     ci_plus_input: stream.ci_plus_input === true,
     ci_plus_backend: stream.ci_plus_backend || '',
     activation_mode: stream.activation_mode || 'online',
@@ -7066,6 +7067,7 @@ window.addEventListener('dvbstreamer5:preview-video-frame', function (event) {
   if (typeof updateLiveTiles === 'function') updateLiveTiles();
 });
 function caDecodeInfo(stream) {
+  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return {cls:ci.forwarding?'partial':ci.status==='error'?'offline':'waiting',text:'Hardware CI',detail:caStreamStatusText(stream)};}
   const ciPlus = stream?.ci_plus_input === true;
   if (!stream?.conditional_access_client && !ciPlus) return {cls:'offline', text:'FTA', detail:'Не требуется'};
   const mode = String(stream.ca_decode_state || (stream.active ? 'waiting' : 'offline'));
@@ -8026,7 +8028,7 @@ function render(force=false) {
         <div class="info-row"><strong>${t('sid')}</strong><span>${stream.service_id || '—'}</span></div>
         ${stream.dvb_input ? `<div class="info-row"><strong>Frontend</strong><span data-role="dvb-frontend-details">${escapeHtmlValue(dvbFrontendDetails(stream))}</span></div>
         <div class="info-row"><strong>DVB tuning</strong><span data-role="dvb-tune-details">${escapeHtmlValue(dvbTuneDetails(stream))}</span></div>` : ''}
-        ${(stream.conditional_access_client || stream.ci_plus_input) ? `<div class="info-row"><strong>CA</strong><span data-role="ca-status">${caStreamStatusText(stream)}</span></div>
+        ${(stream.conditional_access_client || stream.ci_plus_input || (Number.isInteger(stream.hardware_ci_device)&&stream.hardware_ci_device>=0)) ? `<div class="info-row"><strong>CA</strong><span data-role="ca-status">${caStreamStatusText(stream)}</span></div>
         <div class="info-row decode-row"><strong>Декодирование</strong><span data-role="decode-status" class="decode-pill ${caDecodeInfo(stream).cls}" title="Контроль по A/V PID, scrambling_control и валидному PES">${caDecodeInfo(stream).text}</span></div>` : `<div class="info-row placeholder"><strong>CA</strong><span>—</span></div>
         <div class="info-row placeholder decode-row"><strong>Декодирование</strong><span>—</span></div>`}
         <div class="info-row"><strong>${t('bitrateIn')}</strong><span data-role="bitrate-in">${stream.bitrate_in_kbps ? stream.bitrate_in_kbps + ' kbps' : '—'}</span></div>
@@ -9526,6 +9528,7 @@ function camClientSummary(id) {
   return `${client.name || client.id} / ${endpoint} / ${client.backend_id || 'newcamd'} / ${slots}`;
 }
 function caStreamStatusText(stream) {
+  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return 'Hardware CI ca'+stream.hardware_ci_device+' / '+(ci.status||'offline')+' / clear='+Number(ci.clear_packets||0)+' scrambled='+Number(ci.scrambled_packets||0);}
   const ca = stream?.ca || {};
   if (stream?.ci_plus_input === true) {
     return 'CI+ / VDR streamdev / external CAM';
@@ -11174,6 +11177,7 @@ function streamEcmUiText(ru,en,hr,de) {
   return language === 'ru' ? ru : language === 'hr' ? hr : language === 'de' ? de : en;
 }
 function streamCaModeFor(stream={}) {
+  if (Number.isInteger(stream.hardware_ci_device) && stream.hardware_ci_device>=0) return 'hardwareci';
   const input = String(stream.input_uri || '').trim().toLowerCase();
   if (stream.ci_plus_input === true || input.startsWith('vdr://')) return 'ciplus';
   if (String(stream.conditional_access_client || '').trim()) return 'icam';
@@ -11254,6 +11258,7 @@ function updateStreamCaMode() {
   const input = document.getElementById('streamInput');
   const inputMode = document.getElementById('streamInputMode');
   if (camRow) camRow.style.display = caMode === 'icam' ? '' : 'none';
+  const hardwareRow=document.getElementById('streamHardwareCiRow');if(hardwareRow)hardwareRow.style.display=caMode==='hardwareci'?'':'none';
   if (ciPlusRow) ciPlusRow.style.display = caMode === 'ciplus' ? '' : 'none';
   if (input) input.readOnly = caMode === 'ciplus';
   if (inputMode) {
@@ -11666,7 +11671,7 @@ function openStreamForm(stream) {
         <div class="form-row full"><label>HTTP / HLS доступ</label><div class="row-inline compact-row"><select id="streamHlsAccessKeyMode"><option value="none" ${(!stream.hls_access_key_mode||stream.hls_access_key_mode==='none')?'selected':''}>Без ключа</option><option value="header" ${stream.hls_access_key_mode==='header'?'selected':''}>HTTP Header</option><option value="query" ${stream.hls_access_key_mode==='query'?'selected':''}>Query parameter</option></select><input id="streamHlsAccessKeyName" value="${stream.hls_access_key_name||'Authorization'}" placeholder="Authorization или token" /><input id="streamHlsAccessKeyValue" value="${stream.hls_access_key_value||''}" autocomplete="off" placeholder="Bearer TOKEN / значение ключа" /></div><div class="row-inline compact-row" style="margin-top:8px"><input id="streamHlsUserAgent" value="${stream.hls_user_agent||'Mozilla/5.0 DVBStreamer5'}" placeholder="User-Agent" /></div><small>Ключ индивидуален для этого канала. Auto: URL *.m3u8 открывается как HLS, остальные HTTP/HTTPS URL — как single-request MPEG-TS. Для HLS без .m3u8 выбери режим HLS вручную. Для HTTP MPEG-TS ключ применяется к единственному запросу; для HLS — к manifest, variant playlist, сегментам и EXT-X-KEY. Если ключ уже находится в URL, оставь «Без ключа». Для Authorization указывай полное значение, например Bearer xxxxx.</small></div>
         <div class="form-row full edit-section">
           <div class="edit-section-head"><span ${uiBiAttrs('Условный доступ / CAM','Conditional Access / CAM')}>${uiBiText('Условный доступ / CAM','Conditional Access / CAM')}</span><small ${uiBiAttrs('режим задаётся отдельно для канала','configured per channel')}>${uiBiText('режим задаётся отдельно для канала','configured per channel')}</small></div>
-          <div class="edit-field"><div class="edit-field-title" ${uiBiAttrs('Режим доступа','Access mode')}>${uiBiText('Режим доступа','Access mode')}</div><small class="field-help" ${uiBiAttrs('FTA без CAM; iCAM использует native Newcamd; CI+ получает уже разрешённый TS через VDR.','FTA uses no CAM; iCAM uses native Newcamd; CI+ receives a descrambled TS from VDR.')}>${uiBiText('FTA без CAM; iCAM использует native Newcamd; CI+ получает уже разрешённый TS через VDR.','FTA uses no CAM; iCAM uses native Newcamd; CI+ receives a descrambled TS from VDR.')}</small><select id="streamCaMode" onchange="updateStreamCaMode()"><option value="fta" ${caMode==='fta'?'selected':''} ${uiBiAttrs('FTA / без CAM','FTA / no CAM')}>${uiBiText('FTA / без CAM','FTA / no CAM')}</option><option value="icam" ${caMode==='icam'?'selected':''}>iCAM / Newcamd — native DVB-S/S2</option><option value="ciplus" ${caMode==='ciplus'?'selected':''}>DVB-CI+ / VDR — external CAM</option></select></div>
+          <div class="edit-field"><div class="edit-field-title" ${uiBiAttrs('Режим доступа','Access mode')}>${uiBiText('Режим доступа','Access mode')}</div><small class="field-help" ${uiBiAttrs('FTA без CAM; iCAM использует native Newcamd; CI+ получает уже разрешённый TS через VDR.','FTA uses no CAM; iCAM uses native Newcamd; CI+ receives a descrambled TS from VDR.')}>${uiBiText('FTA без CAM; iCAM использует native Newcamd; CI+ получает уже разрешённый TS через VDR.','FTA uses no CAM; iCAM uses native Newcamd; CI+ receives a descrambled TS from VDR.')}</small><select id="streamCaMode" onchange="updateStreamCaMode()"><option value="fta" ${caMode==='fta'?'selected':''} ${uiBiAttrs('FTA / без CAM','FTA / no CAM')}>${uiBiText('FTA / без CAM','FTA / no CAM')}</option><option value="icam" ${caMode==='icam'?'selected':''}>iCAM / Newcamd — native DVB-S/S2</option><option value="hardwareci" ${caMode==='hardwareci'?'selected':''}>Hardware CI / CAM (experimental)</option><option value="ciplus" ${caMode==='ciplus'?'selected':''}>DVB-CI+ / VDR — external CAM</option></select></div>
         </div>
         <div class="form-row full edit-section" id="streamCamRow" style="display:${caMode==='icam'?'':'none'}">
           <div class="edit-section-head">iCAM / Newcamd / TSDecrypt / BISS-1 / BISS-2</div>
@@ -11677,6 +11682,12 @@ function openStreamForm(stream) {
             <small class="field-help" data-ui-ru="-1 — CAM-клиент; 0 — авто; 1–8190 — фиксированный PID только этого канала." data-ui-en="-1: CAM client; 0: auto; 1–8190: fixed PID for this channel only." data-ui-hr="-1: CAM klijent; 0: automatski; 1–8190: fiksni PID samo za ovaj kanal." data-ui-de="-1: CAM-Client; 0: automatisch; 1–8190: feste PID nur für diesen Kanal.">${streamEcmUiText('-1 — CAM-клиент; 0 — авто; 1–8190 — фиксированный PID только этого канала.','-1: CAM client; 0: auto; 1–8190: fixed PID for this channel only.','-1: CAM klijent; 0: automatski; 1–8190: fiksni PID samo za ovaj kanal.','-1: CAM-Client; 0: automatisch; 1–8190: feste PID nur für diesen Kanal.')}</small>
             <input id="streamCaEcmPid" class="compact" type="number" min="-1" max="8190" step="1" value="${Number.isInteger(stream.ca_ecm_pid) ? stream.ca_ecm_pid : -1}" />
           </div>
+        </div>
+        <div class="form-row full edit-section" id="streamHardwareCiRow" style="display:${caMode==='hardwareci'?'':'none'}">
+          <div class="edit-section-head">Hardware CI / CAM (experimental)</div>
+          <label>${graphicsText('Номер CA-устройства на входном DVB-адаптере','CA device index on input DVB adapter','Indeks CA uređaja na ulaznom DVB adapteru','CA-Geräteindex am DVB-Eingangsadapter')}</label>
+          <input id="streamHardwareCiDevice" type="number" min="0" max="255" step="1" value="${Number.isInteger(stream.hardware_ci_device)&&stream.hardware_ci_device>=0?stream.hardware_ci_device:0}">
+          <small class="field-help">${graphicsText('Только один CAM и один сервис на CA_CI_LINK. Укажите входной SID. Резервный вход и T2-MI пока не поддерживаются.','Single-slot CA_CI_LINK and one service only. Set input SID. Backup input and T2-MI are not supported yet.','Samo jedan utor CA_CI_LINK i jedan servis. Unesite ulazni SID. Rezervni ulaz i T2-MI još nisu podržani.','Nur ein CA_CI_LINK-Schacht und ein Dienst. Eingangs-SID angeben. Kein Backup-Eingang oder T2-MI.')}</small>
         </div>
         <div class="form-row full edit-section" id="streamCiPlusRow" style="display:${caMode==='ciplus'?'':'none'}">
           <div class="edit-section-head"><span>DVB-CI+ / VDR</span><small>VDR streamdev</small></div>
@@ -12345,6 +12356,14 @@ function saveStream(id) {
       }
     }
   }
+  let hardwareCiDevice=-1;
+  if(selectedCaMode==='hardwareci'){
+    hardwareCiDevice=Number(document.getElementById('streamHardwareCiDevice')?.value);
+    const sid=Number(document.getElementById('streamInputServiceId')?.value);
+    if(!selectedInputUri.toLowerCase().startsWith('dvb://')||!Number.isInteger(hardwareCiDevice)||hardwareCiDevice<0||hardwareCiDevice>255||!Number.isInteger(sid)||sid<1||sid>65535||document.getElementById('streamBackupInput')?.value.trim()||document.getElementById('streamTestPattern')?.checked){
+      uiError(graphicsText('Hardware CI: требуется DVB-вход, номер CA 0–255, входной SID 1–65535, без резервного входа и тестового сигнала.','Hardware CI requires DVB, CA index 0–255, input SID 1–65535, no backup or test pattern.','Hardware CI zahtijeva DVB, CA indeks 0–255 i SID 1–65535, bez rezervnog ulaza.','Hardware CI benötigt DVB, CA-Index 0–255 und SID 1–65535, ohne Backup oder Testbild.'));return;
+    }
+  }
   const ecmRaw = String(document.getElementById('streamCaEcmPid')?.value ?? '-1').trim();
   const caEcmPid = Number(ecmRaw);
   if (ecmRaw === '' || !Number.isInteger(caEcmPid) || caEcmPid < -1 || caEcmPid > 8190) {
@@ -12476,6 +12495,7 @@ function saveStream(id) {
     xmltv_source_id: document.getElementById('streamXmltvSourceId')?.value || '',
     xmltv_channel_id: document.getElementById('streamXmltvChannelId')?.value.trim() || '',
     conditional_access_client: selectedConditionalAccessClient,
+    hardware_ci_device: hardwareCiDevice,
     ca_ecm_pid: caEcmPid
   };
   const existingIndex = state.streams.findIndex(s=>s.id===id);

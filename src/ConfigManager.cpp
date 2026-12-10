@@ -574,6 +574,10 @@ StreamConfig StreamConfig::fromJson(const Json::Value& root) {
     config.xmltvChannelId = root.get("xmltv_channel_id", "").asString().substr(0, 256);
     config.tvgId = root.get("tvg_id", "").asString().substr(0, 128);
     config.conditionalAccessClient = root.get("conditional_access_client", "").asString();
+    if(root.isMember("hardware_ci_device")){
+        const auto& ci=root["hardware_ci_device"];
+        config.hardwareCiDevice=ci.isInt()&&ci.asInt()>=-1&&ci.asInt()<=255?ci.asInt():-2;
+    }
     const Json::Value& tileEcmPid = root["ca_ecm_pid"];
     if (tileEcmPid.isInt() && tileEcmPid.asInt() >= -1 && tileEcmPid.asInt() <= 8190)
         config.caEcmPidOverride = tileEcmPid.asInt();
@@ -698,6 +702,7 @@ Json::Value StreamConfig::toJson() const {
     root["xmltv_channel_id"] = xmltvChannelId;
     root["tvg_id"] = tvgId;
     root["conditional_access_client"] = conditionalAccessClient;
+    root["hardware_ci_device"] = hardwareCiDevice;
     root["ca_ecm_pid"] = caEcmPidOverride;
     Json::Value extraOutputs(Json::arrayValue);
     for (const auto& output : additionalOutputs) {

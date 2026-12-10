@@ -158,6 +158,7 @@ struct StreamConfig {
     // V532 imports this from Cesbo Astra make_stream[].id.
     std::string tvgId;
     std::string conditionalAccessClient;
+    int hardwareCiDevice = -1; // -1 disabled, otherwise caN on the input adapter
     // -1: inherit shared CAM settings; 0: TSDecrypt auto; 1..8190: fixed PID.
     int caEcmPidOverride = -1;
     std::vector<StreamOutputConfig> additionalOutputs;

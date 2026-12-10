@@ -1,0 +1,36 @@
+#include "media/HardwareCiStream.h"
+#include <array>
+#include <cstdlib>
+#include <iostream>
+using namespace dvbstreamer5::media::hardware_ci;
+static void check(bool ok,const char* msg){if(!ok){std::cerr<<msg<<'\n';std::exit(1);}}
+static Bytes section(Bytes p){
+    const auto n=p.size()+1;p[1]=0xb0|(n>>8);p[2]=n&255;
+    auto c=mpegCrc(p.data(),p.size());for(int i=24;i>=0;i-=8)p.push_back(static_cast<std::uint8_t>(c>>i));return p;
+}
+static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes& bytes){
+    std::array<std::uint8_t,188> a{};a.fill(0xff);a[0]=0x47;a[1]=(pid>>8)|(start?0x40:0);a[2]=pid&255;
+    const auto n=bytes.size()+(start?1:0);
+    check(n<=182,"test payload");a[3]=0x30|cc;a[4]=183-n;
+    if(a[4])a[5]=0;
+    auto at=5+a[4];if(start)a[at++]=0;
+    std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
+}
+int main(){
+    ProgramTable t(42);
+    auto pat=section({0,0,0,0,1,0xc1,0,0,0,42,0xe1,0x10});
+    auto pmt=section({2,0,0,0,42,0xc1,0,0,0xe1,0,0xf0,6,9,4,6,4,0xe1,0x23,0x1b,0xe1,0,0xf0,0});
+    auto a=packet(0x110,0,true,pmt);t.push(a.data());check(t.pmt().empty(),"PMT before PAT ignored");
+    a=packet(0,0,true,pat);t.push(a.data());
+    auto bad=pmt;bad.back()^=1;a=packet(0x110,0,true,bad);t.push(a.data());check(t.pmt().empty(),"bad CRC");
+    Bytes first(pmt.begin(),pmt.begin()+9),last(pmt.begin()+9,pmt.end());
+    a=packet(0x110,1,true,first);t.push(a.data());a=packet(0x110,3,false,last);t.push(a.data());check(t.pmt().empty(),"CC gap");
+    a=packet(0x110,4,true,first);t.push(a.data());a=packet(0x110,5,false,last);t.push(a.data());
+    check(t.pmt()==pmt&&t.pids()==std::vector<std::uint16_t>{256},"split PMT assembled");
+    auto changed=section({0,0,0,0,1,0xc3,0,0,0,42,0xe1,0x11});
+    a=packet(0,1,true,changed);t.push(a.data());check(t.pmt().empty(),"PAT remap invalidates PMT");
+    StreamCam cam(-1,-1,42);
+    check(cam.snapshot()["status"].asString()=="waiting_pmt"&&!cam.forwarding(),"initial state");
+    cam.requestStop();check(!cam.observe(a.data(),a.size()),"stopped observer");
+    std::cout<<"Hardware CI stream integration PASS\n";
+}
