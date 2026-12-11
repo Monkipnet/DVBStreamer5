@@ -197,6 +197,12 @@ public:
         // delay shutdown; never release tuner ownership before CA release.
         condition_.wait(l,[&]{return c->detached.load()||dead_.load();});
     }
+    Json::Value mmiStatus()const{
+        Json::Value v(Json::objectValue);
+        v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
+        v["active_clients"]=static_cast<unsigned>(count());
+        return v;
+    }
     unsigned limit()const{return limit_;}
     bool mmiEnabled()const{return mmiEnabled_;}
     bool submitMmi(MmiCommand cmd){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd));}
@@ -329,6 +335,17 @@ class StreamCam {
 public:
     StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1,unsigned slot=0):
         adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),slot_(slot),c_(std::make_shared<CamClient>(sid)){}
+    static Json::Value remoteMmiStatus(int adapter,int device,unsigned slot){
+        std::shared_ptr<CamDeviceWorker> worker;
+        {std::lock_guard<std::mutex> l(registryMutex());
+         auto it=registry().find({adapter,device,slot});
+         if(it!=registry().end())worker=it->second.lock();}
+        Json::Value v(Json::objectValue);
+        if(worker)v=worker->mmiStatus();
+        else{v["enabled"]=false;v["worker_active"]=false;v["active_clients"]=0;}
+        v["adapter"]=adapter;v["device"]=device;v["slot"]=slot;
+        return v;
+    }
     ~StreamCam(){stop();}
     StreamCam(const StreamCam&)=delete;StreamCam& operator=(const StreamCam&)=delete;
     bool start(std::string& error,std::function<void(const std::string&)> onFailure={}){
