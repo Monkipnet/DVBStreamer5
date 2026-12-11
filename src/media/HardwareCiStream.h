@@ -154,26 +154,54 @@ private:
 struct MmiCommand {
     ServiceController::MmiAction action=ServiceController::MmiAction::Enter;
     unsigned choice=0;Bytes answer;
+    std::uint64_t revision=0,id=0,expires=0;
 };
 class MmiMailbox {
 public:
     bool put(MmiCommand cmd){
         std::lock_guard<std::mutex> l(mutex_);
-        if(!enabled_||pending_||cmd.answer.size()>255)return false;
-        command_=std::move(cmd);pending_=true;return true;
+        if(!enabled_||pending_||inFlight_||cmd.answer.size()>255||cmd.revision!=revision_)return false;
+        cmd.id=nextId();cmd.expires=ciNow()+5000;
+        command_=std::move(cmd);pending_=true;lastId_=command_.id;result_="queued";return true;
     }
     bool take(MmiCommand& cmd){
         std::lock_guard<std::mutex> l(mutex_);
         if(!enabled_||!pending_)return false;
-        cmd=std::move(command_);command_=MmiCommand{};pending_=false;return true;
+        if(command_.revision!=revision_||ciNow()>=command_.expires){discard("expired_or_stale");return false;}
+        cmd=std::move(command_);command_=MmiCommand{};pending_=false;inFlight_=true;return true;
+    }
+    void complete(std::uint64_t id,bool ok){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(inFlight_&&lastId_==id){inFlight_=false;result_=ok?"queued_to_transport":"rejected";}
     }
     void enable(bool value){
         std::lock_guard<std::mutex> l(mutex_);
-        enabled_=value;if(!value){command_=MmiCommand{};pending_=false;}
+        if(enabled_!=value){revision_=nextId();state_=Json::Value();discard("session_changed");inFlight_=false;}
+        enabled_=value;
+    }
+    void publish(const Json::Value& state){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(!enabled_)return;
+        if(state_!=state){state_=state;revision_=nextId();if(pending_)discard("state_changed");}
+    }
+    Json::Value status()const{
+        std::lock_guard<std::mutex> l(mutex_);
+        Json::Value v(Json::objectValue);v["ready"]=enabled_;v["revision"]=std::to_string(revision_);
+        v["state"]=state_;v["request_id"]=std::to_string(lastId_);v["request_result"]=result_;return v;
     }
 private:
-    std::mutex mutex_;bool enabled_=false,pending_=false;MmiCommand command_;
+    static std::uint64_t nextId(){static std::atomic<std::uint64_t> n{0};return ++n;}
+    void discard(const char* why){command_=MmiCommand{};pending_=false;result_=why;}
+    mutable std::mutex mutex_;bool enabled_=false,pending_=false,inFlight_=false;MmiCommand command_;
+    std::uint64_t revision_=0,lastId_=0;Json::Value state_;std::string result_="idle";
 };
+inline Json::Value mmiPublicState(const ServiceController& cam){
+    Json::Value v(Json::objectValue);const auto& p=cam.mmiPrompt();const auto& m=cam.mmiMenu();
+    v["prompt_pending"]=p.pending;v["blind"]=p.blind;v["answer_length"]=static_cast<unsigned>(p.length);
+    // Do not publish prompt/menu text to general diagnostic snapshots.
+    v["menu_pending"]=m.pending;v["list"]=m.list;v["choice_count"]=static_cast<unsigned>(m.choices.size());
+    return v;
+}
 class CamDeviceWorker {
 public:
     CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
@@ -200,7 +228,7 @@ public:
     Json::Value mmiStatus()const{
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
-        v["active_clients"]=static_cast<unsigned>(count());
+        v["active_clients"]=static_cast<unsigned>(count());v["mmi"]=mailbox_.status();
         return v;
     }
     unsigned limit()const{return limit_;}
@@ -312,9 +340,10 @@ private:
                 if(at&&!c->forward&&now-at>=20000)c->fail("No clear selected TS payload after CAM request");
             }
             mailbox_.enable(mmiEnabled_&&cam.ready());
+            if(mmiEnabled_&&cam.ready())mailbox_.publish(mmiPublicState(cam));
             if(cam.canChange()){
                 MmiCommand cmd;std::string ignored;
-                if(mailbox_.take(cmd))cam.mmiCommand(cmd.action,cmd.choice,cmd.answer,ignored);
+                if(mailbox_.take(cmd))mailbox_.complete(cmd.id,cam.mmiCommand(cmd.action,cmd.choice,cmd.answer,ignored));
             }
             sleep();
         }
