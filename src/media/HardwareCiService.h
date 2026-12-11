@@ -7,7 +7,25 @@ namespace dvbstreamer5::media::hardware_ci {
 // One control-thread-owned session and one serial CA_PMT list per CAM.
 class ServiceController {
 public:
-    explicit ServiceController(std::uint8_t slot=0,unsigned limit=1):transport_(slot),limit_(std::clamp(limit,1U,16U)){}
+    explicit ServiceController(std::uint8_t slot=0,unsigned limit=1,bool enableMmi=false):transport_(slot),sessions_(enableMmi),limit_(std::clamp(limit,1U,16U)){}
+    enum class MmiAction {Enter,Choose,Answer,Cancel,Close};
+    const session::MmiPrompt& mmiPrompt()const{return sessions_.prompt();}
+    const session::MmiMenu& mmiMenu()const{return sessions_.menu();}
+    // Worker thread only; serialize with CA_PMT and transport writes.
+    bool mmiCommand(MmiAction action,unsigned choice,const Bytes& answer,std::string& error){
+        if(!canChange()){error="CAM busy";return false;}
+        session::Result r;
+        switch(action){
+        case MmiAction::Enter:r=sessions_.enterMenu();break;
+        case MmiAction::Choose:r=sessions_.chooseMenu(choice);break;
+        case MmiAction::Answer:r=sessions_.answerMmi(answer);break;
+        case MmiAction::Cancel:r=sessions_.answerMmi({},true);break;
+        case MmiAction::Close:r=sessions_.closeMmi();break;
+        }
+        if(!r.error.empty()){error=r.error;return false;}
+        for(auto& p:r.outgoing)queue_.push_back(std::move(p));
+        error.clear();return true;
+    }
     const session::Info& info()const{return sessions_.info();}
     const std::string& error()const{return error_;}
     bool ready()const{return error_.empty()&&sessions_.discoveryComplete()&&transport_.state()==transport::State::Active;}
