@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/utsname.h>
 #endif
 namespace dvbstreamer5::media::hardware_ci {
 struct Device {int adapter=0,index=0;std::string path;};
@@ -50,12 +51,46 @@ inline std::vector<Device> devices(const std::filesystem::path& root="/dev/dvb")
     });
     return out;
 }
+// Passive sysfs metadata: no CA open, reset, or tuning.
+inline Json::Value diagnosticMetadata(const Device& d,const std::filesystem::path& root="/sys/class/dvb"){
+    Json::Value v(Json::objectValue);
+#ifdef __linux__
+    struct utsname u{};
+    if(::uname(&u)==0)v["kernel_release"]=u.release;
+    std::error_code ec;
+    const auto node=root/("dvb"+std::to_string(d.adapter)+".ca"+std::to_string(d.index));
+    const auto parent=std::filesystem::canonical(node/"device",ec);
+    if(!ec){
+        v["sysfs_device"]=parent.string();
+        const auto driver=std::filesystem::canonical(parent/"driver",ec);
+        if(!ec)v["driver"]=driver.filename().string();
+    }
+    v["frontend_candidates"]=Json::Value(Json::arrayValue);
+    ec.clear();
+    for(std::filesystem::directory_iterator i(root,ec),end;!ec&&i!=end;i.increment(ec)){
+        int n=0;
+        if(indexOf(i->path().filename().string(),"dvb"+std::to_string(d.adapter)+".frontend",n))
+            v["frontend_candidates"].append(n);
+    }
+    v["routing_verified"]=false;
+#else
+    (void)d;(void)root;
+#endif
+    return v;
+}
+inline void linkCapability(Json::Value& v,bool link,unsigned slots){
+    v["experimental_link_control"]=link&&slots>0&&slots<=32;
+    v["control_supported"]=false;
+    v["hardware_verified"]=false;
+    v["ci_plus_supported"]=false;
+    v["control_status"]=v["experimental_link_control"].asBool()?"experimental_link_backend":"unsupported_link_capability";
+}
 inline Json::Value inventory(){
     Json::Value result(Json::objectValue);result["devices"]=Json::Value(Json::arrayValue);
     result["control_supported"]=false;result["experimental_link_control"]=true;result["ci_plus_supported"]=false;
     for(const auto& d:devices()){
         Json::Value v(Json::objectValue);v["adapter"]=d.adapter;v["device"]=d.index;v["path"]=d.path;
-        v["status"]="detected";result["devices"].append(v);
+        v["diagnostics"]=diagnosticMetadata(d);v["status"]="detected";result["devices"].append(v);
     }
     return result;
 }
@@ -65,7 +100,7 @@ inline Json::Value probe(int adapter,int index){
 #ifdef __linux__
     const auto list=devices();const auto it=std::find_if(list.begin(),list.end(),[&](const Device& d){return d.adapter==adapter&&d.index==index;});
     if(it==list.end()){result["status"]="not_found";return result;}
-    result["path"]=it->path;
+    result["path"]=it->path;result["diagnostics"]=diagnosticMetadata(*it);
     // Explicit maintenance diagnostic only. Opening CA can affect a driver
     // already used by another CI application. Never open on inventory/refresh.
     const int fd=::open(it->path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
@@ -81,11 +116,12 @@ inline Json::Value probe(int adapter,int index){
     result["ci_link_level"]=(caps.slot_type&CA_CI_LINK)!=0;
     result["ci_physical_level"]=(caps.slot_type&CA_CI_PHYS)!=0;
     result["descrambler_count"]=caps.descr_num;
+    linkCapability(result,(caps.slot_type&CA_CI_LINK)!=0,caps.slot_num);
     for(unsigned i=0;i<std::min(caps.slot_num,32U);++i){
         ca_slot_info_t slot{};slot.num=static_cast<int>(i);
         Json::Value v(Json::objectValue);v["slot"]=i;
         if(::ioctl(fd,CA_GET_SLOT_INFO,&slot)<0){v["status"]="query_failed";v["errno"]=errno;}
-        else{v["status"]="ok";v["type_mask"]=slot.type;v["present"]=(slot.flags&CA_CI_MODULE_PRESENT)!=0;v["ready"]=(slot.flags&CA_CI_MODULE_READY)!=0;}
+        else{v["status"]="ok";v["type_mask"]=slot.type;v["present"]=(slot.flags&CA_CI_MODULE_PRESENT)!=0;v["ready"]=(slot.flags&CA_CI_MODULE_READY)!=0;v["experimental_link_control"]=(slot.type&CA_CI_LINK)!=0;}
         result["slots"].append(v);
     }
 #else
