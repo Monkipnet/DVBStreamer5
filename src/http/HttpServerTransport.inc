@@ -1,3 +1,4 @@
+#include "media/HardwareCiStream.h"
 #include <cctype>
 #include <cstdlib>
 #include <sys/sendfile.h>
@@ -1980,6 +1981,25 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/mmi/status") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);
+                Json::CharReaderBuilder reader;std::string error;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                   req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||
+                    !input.isObject()||!input["adapter"].isInt()||!input["device"].isInt()||!input["slot"].isInt()||
+                    input["adapter"].asInt()<0||input["adapter"].asInt()>255||
+                    input["device"].asInt()<0||input["device"].asInt()>255||
+                    input["slot"].asInt()<0||input["slot"].asInt()>31){
+                    res.result(http::status::bad_request);reply["error"]="Invalid CI slot indexes";
+                }else{
+                    reply=dvbstreamer5::media::hardware_ci::StreamCam::remoteMmiStatus(input["adapter"].asInt(),input["device"].asInt(),input["slot"].asUInt());
+                }
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/probe") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");
