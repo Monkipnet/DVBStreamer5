@@ -46,12 +46,53 @@ struct Info {
 };
 inline constexpr std::uint32_t MmiResource=0x00400041,MmiDisplayControl=0x9f8801,MmiDisplayReply=0x9f8802,
     MmiEnquiry=0x9f8807,MmiAnswer=0x9f8808,MmiClose=0x9f8800;
+inline constexpr std::uint32_t MmiMenuLast=0x9f8809,MmiMenuMore=0x9f880a,MmiMenuAnswer=0x9f880b,
+    MmiListLast=0x9f880c,MmiListMore=0x9f880d,MmiTextLast=0x9f8803,MmiTextMore=0x9f8804,
+    EnterMenu=0x9f8022;
+struct MmiMenu {bool pending=false,list=false;Bytes title,subtitle,bottom;std::vector<Bytes> choices;};
+inline bool parseMmiMenu(const Bytes& data,bool list,MmiMenu& out){
+    if(data.empty()||data.size()>16384)return false;
+    const unsigned count=data[0];std::size_t pos=1;
+    MmiMenu m;m.pending=true;m.list=list;
+    for(unsigned i=0;i<3+count;++i){
+        Bytes text;
+        for(;;){
+            if(data.size()-pos<4)return false;
+            const auto tag=(std::uint32_t(data[pos])<<16)|(std::uint32_t(data[pos+1])<<8)|data[pos+2];pos+=3;
+            std::size_t n=0;
+            if((tag!=MmiTextLast&&tag!=MmiTextMore)||!transport::readLength(data,pos,n)||n>data.size()-pos||n>4096-text.size())return false;
+            text.insert(text.end(),data.begin()+pos,data.begin()+pos+n);pos+=n;
+            if(tag==MmiTextLast)break;
+        }
+        if(i==0)m.title=std::move(text);else if(i==1)m.subtitle=std::move(text);
+        else if(i==2)m.bottom=std::move(text);else m.choices.push_back(std::move(text));
+    }
+    if(pos!=data.size())return false;
+    out=std::move(m);return true;
+}
 struct MmiPrompt {bool pending=false,blind=false;std::uint8_t length=0;Bytes text;};
 struct Result {std::vector<Bytes> outgoing;std::string error;std::vector<CaPmtReply> replies;};
 class Manager {
 public:
     explicit Manager(bool enableMmi=false):mmiEnabled_(enableMmi){}
     const MmiPrompt& prompt()const{return prompt_;}
+    const MmiMenu& menu()const{return menu_;}
+    Result enterMenu(){
+        auto id=sessionFor(ApplicationInfo);
+        if(!mmiEnabled_||!id||!info_.application.received)return reject("MMI unavailable");
+        return Result{{apdu(id,EnterMenu)},{}};
+    }
+    Result chooseMenu(unsigned choice){
+        auto id=sessionFor(MmiResource);
+        if(!id||!menu_.pending||choice>menu_.choices.size()||(menu_.list&&choice!=0))return reject("invalid menu choice");
+        clearMmi();
+        return Result{{apdu(id,MmiMenuAnswer,{static_cast<std::uint8_t>(choice)})},{}};
+    }
+    Result closeMmi(){
+        auto id=sessionFor(MmiResource);
+        if(!id)return reject("MMI unavailable");
+        clearMmi();return Result{{apdu(id,MmiClose,{0})},{}};
+    }
     Result answerMmi(const Bytes& answer,bool cancel=false){
         const auto id=sessionFor(MmiResource);
         if(!id||!prompt_.pending||(cancel?!answer.empty():answer.size()!=prompt_.length))return reject("invalid MMI answer");
@@ -68,7 +109,7 @@ public:
         return sessionFor(ResourceManager)&&sessionFor(ApplicationInfo)&&sessionFor(ConditionalAccess)&&
             info_.profileReceived&&info_.profileSent&&info_.application.received&&info_.caReceived;
     }
-    void reset(){sessions_.clear();info_=Info{};prompt_=MmiPrompt{};}
+    void reset(){sessions_.clear();info_=Info{};clearMmi();}
     // Consume one complete reassembled SPDU. Commit changes only if all
     // contained APDUs validate, so a truncated suffix cannot alter state.
     Result receive(const Bytes& pdu){
@@ -81,19 +122,21 @@ public:
         auto it=sessions_.find(id);
         if(it==sessions_.end()||it->second.closing)return reject("unknown or closing session");
         it->second.closing=true;
+        if(it->second.resource==MmiResource)clearMmi();
         Bytes b{0x95,2};put16(b,id);return Result{{std::move(b)},{}};
     }
 private:
     struct Session {std::uint32_t resource;bool closing=false;bool enquiryPending=true;};
     std::map<std::uint16_t,Session> sessions_;
     Info info_;
-    bool mmiEnabled_=false;MmiPrompt prompt_;
+    bool mmiEnabled_=false;MmiPrompt prompt_;MmiMenu menu_;Bytes fragments_;bool fragmentList_=false;
+    void clearMmi(){prompt_=MmiPrompt{};menu_=MmiMenu{};fragments_.clear();fragmentList_=false;}
     static Result reject(const char* msg){return Result{{},msg};}
     static void emit(Result& r,std::uint16_t id,std::uint32_t tag,const Bytes& data={}){
         r.outgoing.push_back(apdu(id,tag,data));
     }
     void clearResource(std::uint32_t resource){
-        if(resource==MmiResource)prompt_=MmiPrompt{};
+        if(resource==MmiResource)clearMmi();
         else if(resource==ResourceManager){info_.profileReceived=false;info_.profileSent=false;info_.moduleResources.clear();}
         else if(resource==ApplicationInfo)info_.application=Application{};
         else if(resource==ConditionalAccess){info_.caReceived=false;info_.caids.clear();}
@@ -155,7 +198,19 @@ private:
         if(s.resource==MmiResource){
             if(tag==MmiDisplayControl&&b==Bytes{1,1}){emit(r,id,MmiDisplayReply,{1,1});return true;}
             if(tag==MmiEnquiry&&b.size()>=2&&b.size()<=1024&&(b[0]&0xfe)==0){
-                prompt_=MmiPrompt{true,(b[0]&1)!=0,b[1],Bytes(b.begin()+2,b.end())};return true;
+                clearMmi();prompt_=MmiPrompt{true,(b[0]&1)!=0,b[1],Bytes(b.begin()+2,b.end())};return true;
+            }
+            if(tag==MmiClose&&(b==Bytes{0}||(b.size()==2&&b[0]==1))){clearMmi();return true;}
+            if(tag==MmiMenuLast||tag==MmiMenuMore||tag==MmiListLast||tag==MmiListMore){
+                const bool list=tag==MmiListLast||tag==MmiListMore;
+                const bool more=tag==MmiMenuMore||tag==MmiListMore;
+                if(b.empty()||b.size()>16384-fragments_.size()||(!fragments_.empty()&&list!=fragmentList_))return false;
+                if(fragments_.empty()){clearMmi();fragmentList_=list;}
+                fragments_.insert(fragments_.end(),b.begin(),b.end());
+                if(more)return true;
+                MmiMenu next;
+                if(!parseMmiMenu(fragments_,list,next))return false;
+                clearMmi();menu_=std::move(next);return true;
             }
             return false;
         }
