@@ -327,7 +327,7 @@ private:
                     wanted=true;
                 }
                 if(!wanted)return false;
-                controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_);
+                controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);
                 if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow()))return true;
                 link.close();
                 for(unsigned i=0;i<25&&!shutdown_;++i)sleep();
