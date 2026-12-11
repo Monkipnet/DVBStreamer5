@@ -5,6 +5,19 @@ using namespace dvbstreamer5::media::hardware_ci::session;
 static void check(bool ok,const char* what){if(!ok){std::cerr<<what<<'\n';std::exit(1);}}
 static Bytes open(std::uint32_t r){Bytes b{0x91,4};put32(b,r);return b;}
 int main(){
+    Manager menuManager(true);
+    menuManager.receive(open(MmiResource));
+    Bytes menu{1,0x9f,0x88,3,1,'T',0x9f,0x88,3,0,0x9f,0x88,3,0,0x9f,0x88,4,1,'A',0x9f,0x88,3,1,'B'};
+    Bytes part(menu.begin(),menu.begin()+8),rest(menu.begin()+8,menu.end());
+    check(menuManager.receive(apdu(1,MmiMenuMore,part)).error.empty()&&!menuManager.menu().pending,"fragment pending");
+    check(!menuManager.receive(apdu(1,MmiListLast,rest)).error.empty(),"mixed fragment rejected");
+    check(menuManager.receive(apdu(1,MmiMenuLast,rest)).error.empty()&&menuManager.menu().choices==std::vector<Bytes>{{'A','B'}},"fragmented menu");
+    check(!menuManager.chooseMenu(2).error.empty(),"invalid choice");
+    check(menuManager.chooseMenu(1).outgoing==std::vector<Bytes>{apdu(1,MmiMenuAnswer,{1})},"menu answer");
+    check(!menuManager.chooseMenu(1).error.empty(),"one shot menu answer");
+    check(menuManager.receive(apdu(1,MmiListLast,menu)).error.empty()&&menuManager.menu().list,"list");
+    check(!menuManager.chooseMenu(1).error.empty(),"list not selectable");
+    check(menuManager.closeMmi().outgoing==std::vector<Bytes>{apdu(1,MmiClose,{0})}&&!menuManager.menu().pending,"close MMI");
     Manager enabled(true);
     auto mm=enabled.receive(open(MmiResource));
     check(mm.error.empty()&&mm.outgoing.size()==1&&mm.outgoing[0][2]==0,"opt-in MMI open");
