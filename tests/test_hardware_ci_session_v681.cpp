@@ -5,6 +5,19 @@ using namespace dvbstreamer5::media::hardware_ci::session;
 static void check(bool ok,const char* what){if(!ok){std::cerr<<what<<'\n';std::exit(1);}}
 static Bytes open(std::uint32_t r){Bytes b{0x91,4};put32(b,r);return b;}
 int main(){
+    Manager enabled(true);
+    auto mm=enabled.receive(open(MmiResource));
+    check(mm.error.empty()&&mm.outgoing.size()==1&&mm.outgoing[0][2]==0,"opt-in MMI open");
+    mm=enabled.receive(apdu(1,MmiDisplayControl,{1,1}));
+    check(mm.outgoing==std::vector<Bytes>{apdu(1,MmiDisplayReply,{1,1})},"high level display reply");
+    check(enabled.receive(apdu(1,MmiEnquiry,{1,4,'P','I','N'})).error.empty()&&enabled.prompt().blind,"blind enquiry");
+    check(!enabled.answerMmi({'1'}).error.empty()&&enabled.prompt().pending,"invalid length");
+    mm=enabled.answerMmi({'1','2','3','4'});
+    check(mm.outgoing==std::vector<Bytes>{apdu(1,MmiAnswer,{1,'1','2','3','4'})}&&!enabled.prompt().pending,"one shot answer");
+    enabled.receive(apdu(1,MmiEnquiry,{0,2,'O','K'}));
+    check(enabled.answerMmi({},true).outgoing==std::vector<Bytes>{apdu(1,MmiAnswer,{0})},"cancel enquiry");
+    enabled.receive(apdu(1,MmiEnquiry,{1,4}));
+    enabled.reset();check(!enabled.prompt().pending,"reset clears prompt");
     Manager m;
     auto r=m.receive(open(ResourceManager));
     check(r.error.empty()&&r.outgoing.size()==2,"RM open");
