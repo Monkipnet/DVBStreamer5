@@ -27,6 +27,11 @@ int main(){
     check(!client.information["session_ready"].asBool()&&client.information["caids"].empty(),"recovery clears stale CAM info");
     check(mmiSlotAllowed("4:0:0,5:1:2",4,0,0)&&mmiSlotAllowed("4:0:0,5:1:2",5,1,2),"explicit MMI slots");
     check(!mmiSlotAllowed("14:0:0,4:0:01",4,0,0)&&!mmiSlotAllowed("*",4,0,0)&&!mmiSlotAllowed("",4,0,0),"no partial or wildcard slot");
+    check(!mmiProxyPolicy(true,true,false,"https"),"spoofed forwarded scheme denied");
+    check(!mmiProxyPolicy(false,true,true,"https"),"proxy opt-in required");
+    check(!mmiProxyPolicy(true,false,true,"https"),"nonlocal proxy denied");
+    check(!mmiProxyPolicy(true,true,true,"http"),"plaintext denied");
+    check(mmiProxyPolicy(true,true,true,"https"),"verified local HTTPS policy");
     MmiIdleTimer idle;idle.observe(true,100);
     check(!idle.expired(60099)&&idle.expired(60100),"MMI idle boundary");
     idle.activity(60100);check(!idle.expired(60101),"MMI action renews timer");
