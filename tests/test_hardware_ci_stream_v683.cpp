@@ -27,6 +27,10 @@ int main(){
     check(!client.information["session_ready"].asBool()&&client.information["caids"].empty(),"recovery clears stale CAM info");
     check(mmiSlotAllowed("4:0:0,5:1:2",4,0,0)&&mmiSlotAllowed("4:0:0,5:1:2",5,1,2),"explicit MMI slots");
     check(!mmiSlotAllowed("14:0:0,4:0:01",4,0,0)&&!mmiSlotAllowed("*",4,0,0)&&!mmiSlotAllowed("",4,0,0),"no partial or wildcard slot");
+    MmiIdleTimer idle;idle.observe(true,100);
+    check(!idle.expired(60099)&&idle.expired(60100),"MMI idle boundary");
+    idle.activity(60100);check(!idle.expired(60101),"MMI action renews timer");
+    idle.observe(false,60102);check(!idle.expired(200000),"closed dialog clears timeout");
     MmiMailbox box;MmiCommand cmd,out;
     check(!box.put(cmd),"disabled mailbox");
     box.enable(true);auto revision=box.status()["revision"].asString();cmd.revision=std::stoull(revision);
@@ -37,7 +41,8 @@ int main(){
     std::uint64_t accepted=0;
     check(box.put(cmd,&accepted)&&box.take(out)&&accepted==out.id,"new revision accepted with request ID");
     check(!box.put(cmd),"in-flight rate limit");
-    box.complete(out.id,true);check(box.status()["request_result"].asString()=="queued_to_transport","result status");
+    box.complete(out.id,true);
+    check(box.status()["revision"].asString()!=std::to_string(cmd.revision),"completion invalidates revision");check(box.status()["request_result"].asString()=="queued_to_transport","result status");
     box.enable(false);box.enable(true);
     Json::Value state(Json::objectValue);state["title_hex"]="41";box.publish(state);
     cmd.revision=std::stoull(box.status()["revision"].asString());check(box.put(cmd),"menu command");
