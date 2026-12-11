@@ -9,6 +9,7 @@
 #include <memory>
 #include <map>
 #include <tuple>
+#include <cstdlib>
 namespace dvbstreamer5::media::hardware_ci {
 // Input is the aligned full MPTS from SharedDvbInputPool, before remapping.
 // Only CRC-valid current PAT and single-section PMT for the configured SID.
@@ -151,6 +152,23 @@ private:
 };
 // No PIN persistence or logging. A single outstanding command per slot,
 // discarded on reconnect. Callers must serialize access to worker lifetime.
+// Startup-only opt-in. Exact comma-separated adapter:device:slot keys;
+// malformed entries never enable a different slot. No wildcard.
+inline bool mmiSlotAllowed(const std::string& list,int adapter,int device,unsigned slot){
+    if(adapter<0||adapter>255||device<0||device>255||slot>31||list.size()>4096)return false;
+    const auto key=std::to_string(adapter)+":"+std::to_string(device)+":"+std::to_string(slot);
+    std::size_t pos=0;
+    while(pos<list.size()){
+        auto end=list.find(',',pos);if(end==std::string::npos)end=list.size();
+        if(list.compare(pos,end-pos,key)==0)return true;
+        pos=end+1;
+    }
+    return false;
+}
+inline bool mmiSlotConfigured(int adapter,int device,unsigned slot){
+    static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_MMI_SLOTS");return p?std::string(p):std::string();}();
+    return mmiSlotAllowed(configured,adapter,device,slot);
+}
 struct MmiCommand {
     ServiceController::MmiAction action=ServiceController::MmiAction::Enter;
     unsigned choice=0;Bytes answer;
@@ -160,8 +178,8 @@ class MmiMailbox {
 public:
     bool put(MmiCommand cmd,std::uint64_t* accepted=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
-        if(!enabled_||pending_||inFlight_||cmd.answer.size()>255||cmd.revision!=revision_)return false;
-        cmd.id=nextId();cmd.expires=ciNow()+5000;
+        if(!enabled_||pending_||inFlight_||cmd.answer.size()>255||cmd.revision!=revision_||ciNow()<nextAllowed_)return false;
+        cmd.id=nextId();cmd.expires=ciNow()+5000;nextAllowed_=ciNow()+500;
         command_=std::move(cmd);pending_=true;lastId_=command_.id;result_="queued";if(accepted)*accepted=lastId_;return true;
     }
     bool take(MmiCommand& cmd){
@@ -176,7 +194,7 @@ public:
     }
     void enable(bool value){
         std::lock_guard<std::mutex> l(mutex_);
-        if(enabled_!=value){revision_=nextId();state_=Json::Value();discard("session_changed");inFlight_=false;}
+        if(enabled_!=value){nextAllowed_=0;revision_=nextId();state_=Json::Value();discard("session_changed");inFlight_=false;}
         enabled_=value;
     }
     void publish(const Json::Value& state){
@@ -193,7 +211,7 @@ private:
     static std::uint64_t nextId(){static std::atomic<std::uint64_t> n{0};return ++n;}
     void discard(const char* why){command_=MmiCommand{};pending_=false;result_=why;}
     mutable std::mutex mutex_;bool enabled_=false,pending_=false,inFlight_=false;MmiCommand command_;
-    std::uint64_t revision_=0,lastId_=0;Json::Value state_;std::string result_="idle";
+    std::uint64_t revision_=0,lastId_=0,nextAllowed_=0;Json::Value state_;std::string result_="idle";
 };
 inline Json::Value mmiPublicState(const ServiceController& cam){
     Json::Value v(Json::objectValue);const auto& p=cam.mmiPrompt();const auto& m=cam.mmiMenu();
@@ -375,6 +393,7 @@ public:
         Json::Value v(Json::objectValue);
         if(worker)v=worker->mmiStatus();
         else{v["enabled"]=false;v["worker_active"]=false;v["active_clients"]=0;}
+        v["configured"]=mmiSlotConfigured(adapter,device,slot);
         v["adapter"]=adapter;v["device"]=device;v["slot"]=slot;
         return v;
     }
@@ -391,7 +410,7 @@ public:
         c_->onFailure=std::move(onFailure);
         std::lock_guard<std::mutex> lock(registryMutex());
         auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
-        if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_);entry=worker;}
+        if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_,mmiSlotConfigured(adapter_,device_,slot_));entry=worker;}
         if(!worker->attach(c_,tune_,limit_,error))return false;
         worker_=std::move(worker);return true;
     }
