@@ -1,0 +1,30 @@
+name: Hardware CI cumulative validation
+on:
+  push:
+    branches:
+      - ci-mmi-build-v689-6-1
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hardware-ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y g++ libjsoncpp-dev
+      - name: Compile and run all hardware CI regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results
+          for source in tests/test_hardware_ci_*.cpp; do
+            name="$(basename "$source" .cpp)"
+            g++ -std=c++17 -O2 -pthread -Isrc -I/usr/include/jsoncpp "$source" -ljsoncpp -o "ci-results/$name"
+            "ci-results/$name" | tee "ci-results/$name.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hardware-ci-test-logs
+          path: ci-results/*.log
