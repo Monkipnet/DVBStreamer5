@@ -149,10 +149,35 @@ public:
 private:
     std::string tune_;unsigned limit_;std::map<std::uint16_t,bool> ids_;
 };
+// No PIN persistence or logging. A single outstanding command per slot,
+// discarded on reconnect. Callers must serialize access to worker lifetime.
+struct MmiCommand {
+    ServiceController::MmiAction action=ServiceController::MmiAction::Enter;
+    unsigned choice=0;Bytes answer;
+};
+class MmiMailbox {
+public:
+    bool put(MmiCommand cmd){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(!enabled_||pending_||cmd.answer.size()>255)return false;
+        command_=std::move(cmd);pending_=true;return true;
+    }
+    bool take(MmiCommand& cmd){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(!enabled_||!pending_)return false;
+        cmd=std::move(command_);command_=MmiCommand{};pending_=false;return true;
+    }
+    void enable(bool value){
+        std::lock_guard<std::mutex> l(mutex_);
+        enabled_=value;if(!value){command_=MmiCommand{};pending_=false;}
+    }
+private:
+    std::mutex mutex_;bool enabled_=false,pending_=false;MmiCommand command_;
+};
 class CamDeviceWorker {
 public:
-    CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot):
-        adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit){}
+    CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
+        adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit),mmiEnabled_(enableMmi){}
     ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
         std::lock_guard<std::mutex> l(mutex_);
@@ -173,9 +198,12 @@ public:
         condition_.wait(l,[&]{return c->detached.load()||dead_.load();});
     }
     unsigned limit()const{return limit_;}
+    bool mmiEnabled()const{return mmiEnabled_;}
+    bool submitMmi(MmiCommand cmd){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd));}
     std::size_t count()const{std::lock_guard<std::mutex> l(mutex_);return clients_.size();}
 private:
     int adapter_,device_;unsigned limit_,slot_;std::string tune_;CamAdmission admission_;
+    const bool mmiEnabled_;MmiMailbox mailbox_;
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::map<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
@@ -190,7 +218,7 @@ private:
     }
     void failAll(const std::string& why){
         std::vector<std::shared_ptr<CamClient>> v;
-        {std::lock_guard<std::mutex> l(mutex_);dead_=true;
+        {std::lock_guard<std::mutex> l(mutex_);dead_=true;mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
             clients_.clear();}
         condition_.notify_all();
@@ -198,7 +226,7 @@ private:
     }
     static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
     void run(){
-        LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_);std::string e;
+        LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);std::string e;
         // Wait for a valid PMT before opening the shared physical device.
         while(!shutdown_){
             bool have=false;
@@ -212,6 +240,7 @@ private:
         }
         if(shutdown_)return;
         auto reconnect=[&](){
+            mailbox_.enable(false);
             link.close();
             const auto until=ciNow()+15000;
             while(!shutdown_&&ciNow()<until){
@@ -232,6 +261,7 @@ private:
         unsigned recoveries=0;
         while(!shutdown_){
             if(!link.pump(*controller,ciNow(),e)){
+                mailbox_.enable(false);
                 for(auto& c:clients())c->invalidateSelection();
                 link.close();
                 if(++recoveries>3||!reconnect()){failAll(e.empty()?"CAM recovery exhausted":e);return;}
@@ -275,8 +305,14 @@ private:
                 }
                 if(at&&!c->forward&&now-at>=20000)c->fail("No clear selected TS payload after CAM request");
             }
+            mailbox_.enable(mmiEnabled_&&cam.ready());
+            if(cam.canChange()){
+                MmiCommand cmd;std::string ignored;
+                if(mailbox_.take(cmd))cam.mmiCommand(cmd.action,cmd.choice,cmd.answer,ignored);
+            }
             sleep();
         }
+        mailbox_.enable(false);
         // Last owner detached; close transport without resetting physical CAM.
         auto& cam=*controller;
         const auto until=ciNow()+2000;
