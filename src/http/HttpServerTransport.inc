@@ -1987,9 +1987,9 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 Json::Value input,reply(Json::objectValue);
                 Json::CharReaderBuilder reader;std::string error;
                 std::istringstream body(req.body());
-                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||
                    req["X-Requested-With"]!="DVBStreamer5"){
-                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
                 }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||
                     !input.isObject()||!input["adapter"].isInt()||!input["device"].isInt()||!input["slot"].isInt()||
                     input["adapter"].asInt()<0||input["adapter"].asInt()>255||
@@ -2021,9 +2021,9 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 Json::Value input,reply(Json::objectValue);
                 Json::CharReaderBuilder reader;std::string error;
                 std::istringstream body(req.body());
-                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||
                    req["X-Requested-With"]!="DVBStreamer5"){
-                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
                 }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||
                     !input.isObject()||!input["adapter"].isInt()||!input["device"].isInt()||!input["slot"].isInt()||
                     input["adapter"].asInt()<0||input["adapter"].asInt()>255||
