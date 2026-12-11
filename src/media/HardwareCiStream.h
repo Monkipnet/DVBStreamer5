@@ -158,11 +158,11 @@ struct MmiCommand {
 };
 class MmiMailbox {
 public:
-    bool put(MmiCommand cmd){
+    bool put(MmiCommand cmd,std::uint64_t* accepted=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
         if(!enabled_||pending_||inFlight_||cmd.answer.size()>255||cmd.revision!=revision_)return false;
         cmd.id=nextId();cmd.expires=ciNow()+5000;
-        command_=std::move(cmd);pending_=true;lastId_=command_.id;result_="queued";return true;
+        command_=std::move(cmd);pending_=true;lastId_=command_.id;result_="queued";if(accepted)*accepted=lastId_;return true;
     }
     bool take(MmiCommand& cmd){
         std::lock_guard<std::mutex> l(mutex_);
@@ -198,7 +198,10 @@ private:
 inline Json::Value mmiPublicState(const ServiceController& cam){
     Json::Value v(Json::objectValue);const auto& p=cam.mmiPrompt();const auto& m=cam.mmiMenu();
     v["prompt_pending"]=p.pending;v["blind"]=p.blind;v["answer_length"]=static_cast<unsigned>(p.length);
-    // Do not publish prompt/menu text to general diagnostic snapshots.
+    // This state is exposed only through the dedicated admin MMI endpoint.
+    auto hex=[](const Bytes& bytes){std::string s;const char* d="0123456789ABCDEF";for(auto b:bytes){s+=d[b>>4];s+=d[b&15];}return s;};
+    v["prompt_hex"]=hex(p.text);v["title_hex"]=hex(m.title);v["subtitle_hex"]=hex(m.subtitle);v["bottom_hex"]=hex(m.bottom);
+    v["choices_hex"]=Json::Value(Json::arrayValue);for(const auto& item:m.choices)v["choices_hex"].append(hex(item));
     v["menu_pending"]=m.pending;v["list"]=m.list;v["choice_count"]=static_cast<unsigned>(m.choices.size());
     return v;
 }
@@ -233,7 +236,7 @@ public:
     }
     unsigned limit()const{return limit_;}
     bool mmiEnabled()const{return mmiEnabled_;}
-    bool submitMmi(MmiCommand cmd){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd));}
+    bool submitMmi(MmiCommand cmd,std::uint64_t* accepted=nullptr){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd),accepted);}
     std::size_t count()const{std::lock_guard<std::mutex> l(mutex_);return clients_.size();}
 private:
     int adapter_,device_;unsigned limit_,slot_;std::string tune_;CamAdmission admission_;
@@ -374,6 +377,12 @@ public:
         else{v["enabled"]=false;v["worker_active"]=false;v["active_clients"]=0;}
         v["adapter"]=adapter;v["device"]=device;v["slot"]=slot;
         return v;
+    }
+    static bool remoteMmiCommand(int adapter,int device,unsigned slot,MmiCommand cmd,std::uint64_t& id){
+        std::shared_ptr<CamDeviceWorker> worker;
+        {std::lock_guard<std::mutex> l(registryMutex());auto it=registry().find({adapter,device,slot});
+         if(it!=registry().end())worker=it->second.lock();}
+        return worker&&worker->submitMmi(std::move(cmd),&id);
     }
     ~StreamCam(){stop();}
     StreamCam(const StreamCam&)=delete;StreamCam& operator=(const StreamCam&)=delete;
