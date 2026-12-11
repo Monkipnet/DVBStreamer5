@@ -165,6 +165,11 @@ inline bool mmiSlotAllowed(const std::string& list,int adapter,int device,unsign
     }
     return false;
 }
+// A forwarded scheme alone is not evidence of TLS. For future PIN ingress,
+// require an explicitly configured local proxy and a separate verified ingress.
+inline bool mmiProxyPolicy(bool configured,bool loopback,bool verifiedIngress,const std::string& scheme){
+    return configured&&loopback&&verifiedIngress&&scheme=="https";
+}
 inline bool mmiSlotConfigured(int adapter,int device,unsigned slot){
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_MMI_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
