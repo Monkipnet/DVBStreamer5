@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-mmi-full-build-v689-6-2
+      - ci-mmi-full-build-v689-6-3
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,11 +37,16 @@ jobs:
         with:
           submodules: recursive
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config libssl-dev zlib1g-dev libcurl4-openssl-dev libxml2-dev libfreetype6-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libavformat-dev libva-dev libdrm-dev python3 nodejs
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config libssl-dev zlib1g-dev libcurl4-openssl-dev libxml2-dev libfreetype6-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libavformat-dev libva-dev libdrm-dev python3 nodejs libcrypt-dev libmp3lame-dev libpcsclite-dev nasm autoconf automake libtool curl ca-certificates binutils
       - name: Check embedded MMI JavaScript
         run: |
           python3 -c 'from pathlib import Path; s=Path("src/http/HttpServerWebUi.inc").read_text(); Path("/tmp/mmi.js").write_text(s[s.index("function hardwareCiHexText("):s.index("let graphicsEditor=null;")])'
           node --check /tmp/mmi.js
+      - name: Prepare pinned native sources and static codecs
+        run: |
+          bash scripts/vendor_srt_source.sh
+          bash scripts/vendor_native_codecs.sh
+          DVBSTREAMER5_CODEC_JOBS=2 bash scripts/build_native_codecs.sh
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
