@@ -13471,6 +13471,63 @@ function closeTickerModal() {
   tickerEditor=null;
 }
 
+// V689.4: admin MMI controls. Never insert CAM-provided text as HTML.
+function hardwareCiHexText(hex){
+  if(typeof hex!=='string'||hex.length%2||!/^[0-9a-f]*$/i.test(hex))return '';
+  let out='';for(let i=0;i<hex.length;i+=2){const n=parseInt(hex.slice(i,i+2),16);out+=n>=32&&n<=126?String.fromCharCode(n):'�';}
+  return out;
+}
+function hardwareCiMmiPanel(root,d){
+  const l=graphicsText;
+  const make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
+  const label=make('label',l('CI-слот','CI slot','CI utor','CI-Schacht'));
+  const slot=make('input');slot.type='number';slot.min='0';slot.max='31';slot.value='0';label.append(slot);root.append(label);
+  const controls=make('div');root.append(controls);
+  const status=make('p');status.setAttribute('role','status');root.append(status);
+  const menu=make('div');root.append(menu);
+  let snapshot=null,busy=false,timer=null;
+  const request=(path,payload)=>fetchJson('/api/hardware-ci/mmi/'+path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify(payload)},10000);
+  const address=()=>{const n=Number(slot.value);if(!Number.isInteger(n)||n<0||n>31||slot.value==='')throw Error('Invalid slot');return {adapter:d.adapter,device:d.device,slot:n};};
+  const button=(parent,text,fn)=>{const b=make('button',text);b.type='button';b.className='button-secondary';b.onclick=fn;parent.append(b);return b;};
+  const refresh=async()=>{
+    if(!root.isConnected){clearTimeout(timer);return;}
+    if(busy)return;
+    busy=true;clearTimeout(timer);slot.disabled=true;
+    try{snapshot=await request('status',address());render();}
+    catch(e){snapshot=null;menu.replaceChildren();status.textContent=e.message||String(e);renderButtons();}
+    finally{busy=false;slot.disabled=false;if(root.isConnected)timer=setTimeout(refresh,3000);}
+  };
+  const send=async(action,choice)=>{
+    if(busy||!snapshot?.mmi?.ready)return;
+    busy=true;clearTimeout(timer);slot.disabled=true;
+    try{await request('command',{...address(),revision:snapshot.mmi.revision,action,...(choice===undefined?{}:{choice})});}
+    catch(e){status.textContent=e.message||String(e);}
+    finally{busy=false;slot.disabled=false;await refresh();}
+  };
+  const enter=button(controls,l('Меню CAM','CAM menu','CAM izbornik','CAM-Menü'),()=>send('enter'));
+  const close=button(controls,l('Закрыть меню','Close menu','Zatvori izbornik','Menü schließen'),()=>send('close'));
+  button(controls,l('Обновить','Refresh','Osvježi','Aktualisieren'),refresh);
+  function renderButtons(){enter.disabled=close.disabled=!snapshot?.mmi?.ready;}
+  function render(){
+    renderButtons();menu.replaceChildren();
+    const m=snapshot?.mmi,st=m?.state||{};
+    status.textContent=(m?.ready?l('MMI готов','MMI ready','MMI spreman','MMI bereit'):l('MMI недоступен или отключён','MMI unavailable or disabled','MMI nedostupan ili isključen','MMI nicht verfügbar oder deaktiviert'))+' · '+(m?.request_result||'');
+    if(st.menu_pending){
+      for(const field of ['title_hex','subtitle_hex'])menu.append(make('p',hardwareCiHexText(st[field])));
+      (Array.isArray(st.choices_hex)?st.choices_hex:[]).forEach((value,i)=>{
+        const text=hardwareCiHexText(value);if(st.list)menu.append(make('p',text));else button(menu,(i+1)+'. '+text,()=>send('choose',i+1));
+      });
+      menu.append(make('p',hardwareCiHexText(st.bottom_hex)));
+    }
+    if(st.prompt_pending){
+      menu.append(make('p',hardwareCiHexText(st.prompt_hex)));
+      menu.append(make('p',l('Ввод PIN пока отключён','PIN entry not enabled yet','Unos PIN-a još nije omogućen','PIN-Eingabe noch deaktiviert')));
+      button(menu,l('Отменить запрос','Cancel request','Otkaži zahtjev','Anfrage abbrechen'),()=>send('cancel'));
+    }
+  }
+  slot.onchange=()=>{snapshot=null;menu.replaceChildren();renderButtons();refresh();};
+  renderButtons();refresh();
+}
 async function openHardwareCiModal(){
   const l=graphicsText,esc=escapeHtmlValue;
   try{
@@ -13482,6 +13539,7 @@ async function openHardwareCiModal(){
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
+      const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
       button.onclick=async()=>{
         if(!confirm(l('Проверка открывает CA-устройство. Выполнять только когда CAM не используется и запланировано обслуживание. Продолжить?','Probe opens the CA device. Only run during maintenance when no other application uses the CAM. Continue?','Provjera otvara CA uređaj. Pokrenite samo tijekom održavanja kada CAM nije u uporabi. Nastaviti?','Die Prüfung öffnet das CA-Gerät. Nur bei Wartung ohne andere CAM-Nutzung ausführen. Fortfahren?')))return;
         button.disabled=true;try{
