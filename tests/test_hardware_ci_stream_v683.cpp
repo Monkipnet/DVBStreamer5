@@ -25,6 +25,8 @@ int main(){
     check(d["manufacturer_id"].asUInt()==123&&d["caids"].size()==2&&d["selected_program_count"].asUInt()==2,"CAM info snapshot");
     CamClient client(42);client.information=d;client.invalidateSelection();
     check(!client.information["session_ready"].asBool()&&client.information["caids"].empty(),"recovery clears stale CAM info");
+    check(mmiSlotAllowed("4:0:0,5:1:2",4,0,0)&&mmiSlotAllowed("4:0:0,5:1:2",5,1,2),"explicit MMI slots");
+    check(!mmiSlotAllowed("14:0:0,4:0:01",4,0,0)&&!mmiSlotAllowed("*",4,0,0)&&!mmiSlotAllowed("",4,0,0),"no partial or wildcard slot");
     MmiMailbox box;MmiCommand cmd,out;
     check(!box.put(cmd),"disabled mailbox");
     box.enable(true);auto revision=box.status()["revision"].asString();cmd.revision=std::stoull(revision);
@@ -34,7 +36,9 @@ int main(){
     cmd.revision=std::stoull(box.status()["revision"].asString());
     std::uint64_t accepted=0;
     check(box.put(cmd,&accepted)&&box.take(out)&&accepted==out.id,"new revision accepted with request ID");
+    check(!box.put(cmd),"in-flight rate limit");
     box.complete(out.id,true);check(box.status()["request_result"].asString()=="queued_to_transport","result status");
+    box.enable(false);box.enable(true);
     Json::Value state(Json::objectValue);state["title_hex"]="41";box.publish(state);
     cmd.revision=std::stoull(box.status()["revision"].asString());check(box.put(cmd),"menu command");
     state["title_hex"]="42";box.publish(state);check(!box.take(out),"same length changed menu invalidates command");
