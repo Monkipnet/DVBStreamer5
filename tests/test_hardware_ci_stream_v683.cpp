@@ -17,6 +17,14 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    session::Info info;
+    info.application.received=true;info.application.manufacturer=123;info.application.menuText={65,0xff,66};
+    info.caids={0x604,0x500};info.caReceived=true;
+    auto d=camInformation(info,true,2,true);
+    check(d["menu_text_ascii"].asString()=="A?B"&&d["menu_text_hex"].asString()=="41FF42","safe DVB text");
+    check(d["manufacturer_id"].asUInt()==123&&d["caids"].size()==2&&d["selected_program_count"].asUInt()==2,"CAM info snapshot");
+    CamClient client(42);client.information=d;client.invalidateSelection();
+    check(!client.information["session_ready"].asBool()&&client.information["caids"].empty(),"recovery clears stale CAM info");
     ProgramTable t(42);
     auto pat=section({0,0,0,0,1,0xc1,0,0,0,42,0xe1,0x10});
     auto pmt=section({2,0,0,0,42,0xc1,0,0,0xe1,0,0xf0,6,9,4,6,4,0xe1,0x23,0x1b,0xe1,0,0xf0,0});
