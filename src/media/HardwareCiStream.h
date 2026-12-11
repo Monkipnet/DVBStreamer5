@@ -174,6 +174,19 @@ struct MmiCommand {
     unsigned choice=0;Bytes answer;
     std::uint64_t revision=0,id=0,expires=0;
 };
+// A dialog is closed after 60 seconds without an accepted local MMI action.
+// Polling HTTP status does not renew the timer.
+class MmiIdleTimer {
+public:
+    void observe(bool active,std::uint64_t now){
+        if(!active){active_=false;since_=0;return;}
+        if(!active_){active_=true;since_=now;}
+    }
+    void activity(std::uint64_t now){if(active_)since_=now;}
+    bool expired(std::uint64_t now)const{return active_&&now>=since_&&now-since_>=60000;}
+private:
+    bool active_=false;std::uint64_t since_=0;
+};
 class MmiMailbox {
 public:
     bool put(MmiCommand cmd,std::uint64_t* accepted=nullptr){
@@ -190,12 +203,16 @@ public:
     }
     void complete(std::uint64_t id,bool ok){
         std::lock_guard<std::mutex> l(mutex_);
-        if(inFlight_&&lastId_==id){inFlight_=false;result_=ok?"queued_to_transport":"rejected";}
+        if(inFlight_&&lastId_==id){inFlight_=false;result_=ok?"queued_to_transport":"rejected";revision_=nextId();}
     }
     void enable(bool value){
         std::lock_guard<std::mutex> l(mutex_);
         if(enabled_!=value){nextAllowed_=0;revision_=nextId();state_=Json::Value();discard("session_changed");inFlight_=false;}
         enabled_=value;
+    }
+    void expirePending(std::uint64_t now){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(pending_&&now>=command_.expires)discard("expired_or_stale");
     }
     void publish(const Json::Value& state){
         std::lock_guard<std::mutex> l(mutex_);
@@ -313,10 +330,10 @@ private:
             return false;
         };
         if(!reconnect()){failAll(e.empty()?"CAM start failed":e);return;}
-        unsigned recoveries=0;
+        unsigned recoveries=0;MmiIdleTimer idle;
         while(!shutdown_){
             if(!link.pump(*controller,ciNow(),e)){
-                mailbox_.enable(false);
+                mailbox_.enable(false);idle.observe(false,ciNow());
                 for(auto& c:clients())c->invalidateSelection();
                 link.close();
                 if(++recoveries>3||!reconnect()){failAll(e.empty()?"CAM recovery exhausted":e);return;}
@@ -362,9 +379,20 @@ private:
             }
             mailbox_.enable(mmiEnabled_&&cam.ready());
             if(mmiEnabled_&&cam.ready())mailbox_.publish(mmiPublicState(cam));
+            mailbox_.expirePending(now);
+            idle.observe(mmiEnabled_&&cam.ready()&&(cam.mmiPrompt().pending||cam.mmiMenu().pending),now);
             if(cam.canChange()){
                 MmiCommand cmd;std::string ignored;
-                if(mailbox_.take(cmd))mailbox_.complete(cmd.id,cam.mmiCommand(cmd.action,cmd.choice,cmd.answer,ignored));
+                if(idle.expired(now)){
+                    // Invalidate queued commands before closing the dialog.
+                    mailbox_.enable(false);
+                    if(cam.mmiCommand(ServiceController::MmiAction::Close,0,{},ignored))
+                        idle.observe(false,now);
+                }else if(mailbox_.take(cmd)){
+                    const bool ok=cam.mmiCommand(cmd.action,cmd.choice,cmd.answer,ignored);
+                    mailbox_.complete(cmd.id,ok);
+                    if(ok)idle.activity(now);
+                }
             }
             sleep();
         }
