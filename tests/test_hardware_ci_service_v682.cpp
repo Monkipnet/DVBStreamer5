@@ -19,7 +19,7 @@ int main(){
     check(caPmt(pmt(),3,1,encoded,error,&caids),"compatible CAID");
     check(encoded==Bytes({0x9f,0x80,0x32,18,3,0,42,0xc1,0xf0,7,1,9,4,6,4,0xe1,0x23,0x1b,0xe1,0,0xf0,0}),"filter descriptors");
     check(!caPmt(pmt(),3,1,encoded,error,&wrong),"incompatible CAID");
-    ServiceController c;std::uint64_t now=0;
+    ServiceController c(0,1,true);std::uint64_t now=0;
     auto take=[&](){auto b=c.pendingWrite();check(!b.empty(),"expected wire write");c.written();return b;};
     auto rx=[&](const Bytes& b){check(c.receive(b,++now),"receive record");};
     auto tick=[&](){check(c.tick(++now),"tick");};
@@ -36,6 +36,7 @@ int main(){
     check(c.start(now)&&take()[2]==transport::Create,"start");
     rx({0,1,0x83,1,1});
     check(!c.select(pmt(),error),"not ready");
+    check(!c.mmiCommand(ServiceController::MmiAction::Enter,0,{},error),"MMI not ready");
     open(session::ResourceManager);
     push(session::apdu(1,session::Profile,{}));drain(1);
     push(session::apdu(1,session::ProfileEnquiry));drain(1);
@@ -49,6 +50,14 @@ int main(){
     push(session::apdu(3,0x9f8033,{0,43,0xc1,0x81}));check(!c.reply(),"foreign service ignored");
     push(session::apdu(3,0x9f8033,{0,42,0xc3,0x81}));check(!c.reply(),"foreign version ignored");
     push(session::apdu(3,0x9f8033,{0,42,0xc1,0x81}));check(c.reply()&&c.reply()->programEnable==0x81,"matched reply");
+    check(c.mmiCommand(ServiceController::MmiAction::Enter,0,{},error),"enter menu while selected");
+    drain(1);
+    check(c.program()==42,"MMI preserves selected program");
+    Bytes mmiOpen{0x91,4};session::put32(mmiOpen,session::MmiResource);push(mmiOpen);drain(1);
+    push(session::apdu(4,session::MmiEnquiry,{1,4,'P'}));
+    check(c.mmiPrompt().pending,"controller exposes prompt");
+    check(c.mmiCommand(ServiceController::MmiAction::Answer,0,{'1','2','3','4'},error),"answer");
+    drain(1);check(!c.mmiPrompt().pending&&c.program()==42,"answer retains program");
     check(c.stopProgram(),"stop");tick();wire=take();check(wire[2]==transport::Last,"release sent");ack();tick();
     check(c.program()==0&&c.requestClose(),"program cleared");tick();check(take()[2]==transport::Delete,"delete");
     rx({0,1,0x85,1,1});check(c.closed()&&!c.ready(),"closed");
