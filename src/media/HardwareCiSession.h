@@ -44,9 +44,20 @@ struct Info {
     Application application;
     std::vector<std::uint16_t> caids;
 };
+inline constexpr std::uint32_t MmiResource=0x00400041,MmiDisplayControl=0x9f8801,MmiDisplayReply=0x9f8802,
+    MmiEnquiry=0x9f8807,MmiAnswer=0x9f8808,MmiClose=0x9f8800;
+struct MmiPrompt {bool pending=false,blind=false;std::uint8_t length=0;Bytes text;};
 struct Result {std::vector<Bytes> outgoing;std::string error;std::vector<CaPmtReply> replies;};
 class Manager {
 public:
+    explicit Manager(bool enableMmi=false):mmiEnabled_(enableMmi){}
+    const MmiPrompt& prompt()const{return prompt_;}
+    Result answerMmi(const Bytes& answer,bool cancel=false){
+        const auto id=sessionFor(MmiResource);
+        if(!id||!prompt_.pending||(cancel?!answer.empty():answer.size()!=prompt_.length))return reject("invalid MMI answer");
+        Bytes data{static_cast<std::uint8_t>(cancel?0:1)};data.insert(data.end(),answer.begin(),answer.end());
+        prompt_=MmiPrompt{};return Result{{apdu(id,MmiAnswer,data)},{}};
+    }
     const Info& info()const{return info_;}
     std::size_t size()const{return sessions_.size();}
     std::uint16_t sessionFor(std::uint32_t resource)const{
@@ -57,7 +68,7 @@ public:
         return sessionFor(ResourceManager)&&sessionFor(ApplicationInfo)&&sessionFor(ConditionalAccess)&&
             info_.profileReceived&&info_.profileSent&&info_.application.received&&info_.caReceived;
     }
-    void reset(){sessions_.clear();info_=Info{};}
+    void reset(){sessions_.clear();info_=Info{};prompt_=MmiPrompt{};}
     // Consume one complete reassembled SPDU. Commit changes only if all
     // contained APDUs validate, so a truncated suffix cannot alter state.
     Result receive(const Bytes& pdu){
@@ -76,12 +87,14 @@ private:
     struct Session {std::uint32_t resource;bool closing=false;bool enquiryPending=true;};
     std::map<std::uint16_t,Session> sessions_;
     Info info_;
+    bool mmiEnabled_=false;MmiPrompt prompt_;
     static Result reject(const char* msg){return Result{{},msg};}
     static void emit(Result& r,std::uint16_t id,std::uint32_t tag,const Bytes& data={}){
         r.outgoing.push_back(apdu(id,tag,data));
     }
     void clearResource(std::uint32_t resource){
-        if(resource==ResourceManager){info_.profileReceived=false;info_.profileSent=false;info_.moduleResources.clear();}
+        if(resource==MmiResource)prompt_=MmiPrompt{};
+        else if(resource==ResourceManager){info_.profileReceived=false;info_.profileSent=false;info_.moduleResources.clear();}
         else if(resource==ApplicationInfo)info_.application=Application{};
         else if(resource==ConditionalAccess){info_.caReceived=false;info_.caids.clear();}
     }
@@ -97,7 +110,7 @@ private:
             if(n!=4||pos+n!=b.size())return false;
             const auto resource=get32(b,pos);
             std::uint8_t status=0xf0;std::uint16_t id=0;
-            if(std::find(resources.begin(),resources.end(),resource)!=resources.end()){
+            if(std::find(resources.begin(),resources.end(),resource)!=resources.end()||(mmiEnabled_&&resource==MmiResource)){
                 // One session per resource in this stage. Reject duplicates.
                 const auto used=std::any_of(sessions_.begin(),sessions_.end(),[&](const auto& p){return p.second.resource==resource;});
                 status=0xf3;
@@ -108,7 +121,7 @@ private:
             }
             Bytes reply{0x92,7,status};put32(reply,resource);put16(reply,id);
             r.outgoing.push_back(std::move(reply));
-            if(id)emit(r,id,resource==ResourceManager?ProfileEnquiry:resource==ApplicationInfo?ApplicationEnquiry:CaEnquiry);
+            if(id&&resource!=MmiResource)emit(r,id,resource==ResourceManager?ProfileEnquiry:resource==ApplicationInfo?ApplicationEnquiry:CaEnquiry);
             return true;
         }
         if(tag==0x95){
@@ -139,9 +152,16 @@ private:
         return true;
     }
     bool application(std::uint16_t id,Session& s,std::uint32_t tag,const Bytes& b,Result& r){
+        if(s.resource==MmiResource){
+            if(tag==MmiDisplayControl&&b==Bytes{1,1}){emit(r,id,MmiDisplayReply,{1,1});return true;}
+            if(tag==MmiEnquiry&&b.size()>=2&&b.size()<=1024&&(b[0]&0xfe)==0){
+                prompt_=MmiPrompt{true,(b[0]&1)!=0,b[1],Bytes(b.begin()+2,b.end())};return true;
+            }
+            return false;
+        }
         if(s.resource==ResourceManager){
             if(tag==ProfileEnquiry&&b.empty()){
-                Bytes data;for(auto resource:resources)put32(data,resource);
+                Bytes data;for(auto resource:resources)put32(data,resource);if(mmiEnabled_)put32(data,MmiResource);
                 emit(r,id,Profile,data);info_.profileSent=true;return true;
             }
             if(tag==Profile&&b.size()%4==0&&b.size()<=256&&s.enquiryPending){
