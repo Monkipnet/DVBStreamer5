@@ -25,6 +25,15 @@ int main(){
     check(d["manufacturer_id"].asUInt()==123&&d["caids"].size()==2&&d["selected_program_count"].asUInt()==2,"CAM info snapshot");
     CamClient client(42);client.information=d;client.invalidateSelection();
     check(!client.information["session_ready"].asBool()&&client.information["caids"].empty(),"recovery clears stale CAM info");
+    MmiMailbox box;MmiCommand cmd,out;
+    check(!box.put(cmd),"disabled mailbox");
+    box.enable(true);auto revision=box.status()["revision"].asString();cmd.revision=std::stoull(revision);
+    check(box.put(cmd)&&!box.put(cmd),"one outstanding command");
+    box.enable(false);box.enable(true);
+    check(!box.take(out)&&!box.put(cmd),"old revision rejected");
+    cmd.revision=std::stoull(box.status()["revision"].asString());
+    check(box.put(cmd)&&box.take(out),"new revision accepted");
+    box.complete(out.id,true);check(box.status()["request_result"].asString()=="queued_to_transport","result status");
     ProgramTable t(42);
     auto pat=section({0,0,0,0,1,0xc1,0,0,0,42,0xe1,0x10});
     auto pmt=section({2,0,0,0,42,0xc1,0,0,0xe1,0,0xf0,6,9,4,6,4,0xe1,0x23,0x1b,0xe1,0,0xf0,0});
