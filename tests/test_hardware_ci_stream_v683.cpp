@@ -32,8 +32,13 @@ int main(){
     box.enable(false);box.enable(true);
     check(!box.take(out)&&!box.put(cmd),"old revision rejected");
     cmd.revision=std::stoull(box.status()["revision"].asString());
-    check(box.put(cmd)&&box.take(out),"new revision accepted");
+    std::uint64_t accepted=0;
+    check(box.put(cmd,&accepted)&&box.take(out)&&accepted==out.id,"new revision accepted with request ID");
     box.complete(out.id,true);check(box.status()["request_result"].asString()=="queued_to_transport","result status");
+    Json::Value state(Json::objectValue);state["title_hex"]="41";box.publish(state);
+    cmd.revision=std::stoull(box.status()["revision"].asString());check(box.put(cmd),"menu command");
+    state["title_hex"]="42";box.publish(state);check(!box.take(out),"same length changed menu invalidates command");
+    std::uint64_t missingId=0;check(!StreamCam::remoteMmiCommand(-1,-1,0,cmd,missingId),"missing worker rejected");
     ProgramTable t(42);
     auto pat=section({0,0,0,0,1,0xc1,0,0,0,42,0xe1,0x10});
     auto pmt=section({2,0,0,0,42,0xc1,0,0,0xe1,0,0xf0,6,9,4,6,4,0xe1,0x23,0x1b,0xe1,0,0xf0,0});
