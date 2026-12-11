@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-mmi-full-build-v689-6-3
+      - ci-mmi-portable-v689-6-4
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,17 +31,35 @@ jobs:
 
   full-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config libssl-dev zlib1g-dev libcurl4-openssl-dev libxml2-dev libfreetype6-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libavformat-dev libva-dev libdrm-dev python3 nodejs libcrypt-dev libmp3lame-dev libpcsclite-dev nasm autoconf automake libtool curl ca-certificates binutils
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config libssl-dev zlib1g-dev libcurl4-openssl-dev libxml2-dev libfreetype6-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libavformat-dev libva-dev libdrm-dev python3 nodejs libcrypt-dev libmp3lame-dev libpcsclite-dev nasm autoconf automake libtool curl ca-certificates binutils file libvpl-dev
       - name: Check embedded MMI JavaScript
         run: |
           python3 -c 'from pathlib import Path; s=Path("src/http/HttpServerWebUi.inc").read_text(); Path("/tmp/mmi.js").write_text(s[s.index("function hardwareCiHexText("):s.index("let graphicsEditor=null;")])'
           node --check /tmp/mmi.js
+      - name: Restore pinned SRT source cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/srt
+          key: dvbstreamer5-srt-ubuntu2404-${{ hashFiles('scripts/vendor_srt_source.sh') }}
+      - name: Restore pinned native codec library cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/native-codecs-prefix
+            third_party/openh264
+            third_party/ittiam-libavc
+            third_party/libde265
+            third_party/kvazaar
+            third_party/fdk-aac
+            third_party/ittiam-libmpeg2
+            third_party/pl_mpeg
+          key: dvbstreamer5-native-codecs-ubuntu2404-${{ hashFiles('scripts/build_native_codecs.sh', 'scripts/vendor_native_codecs.sh') }}
       - name: Prepare pinned native sources and static codecs
         run: |
           bash scripts/vendor_srt_source.sh
@@ -58,3 +76,30 @@ jobs:
         with:
           name: cumulative-ctest-logs
           path: build/Testing/Temporary/*.log
+      - name: Build pinned iCAM TSDecrypt
+        run: |
+          git clone https://github.com/gfto/tsdecrypt.git /tmp/dvbstreamer5-tsdecrypt
+          git -C /tmp/dvbstreamer5-tsdecrypt checkout --detach f4876e84cf1866645f84b93f830af67193c85f69
+          bash scripts/build_tsdecrypt_icam.sh /tmp/dvbstreamer5-tsdecrypt build
+          test -x build/tsdecrypt-icam/tsdecrypt
+      - name: Package experimental portable Linux x86_64
+        run: |
+          set -euo pipefail
+          args=(--build-dir build --binary build/DVBStreamer5 --with-tsdecrypt --archive)
+          if [[ -x build/oscam-mini/oscam-mini ]]; then
+            args+=(--with-oscam)
+          else
+            echo "::warning::oscam-mini unavailable; portable bundle will not require it"
+          fi
+          bash scripts/make_portable_linux_bundle.sh "${args[@]}"
+          (cd dist && sha256sum -c DVBStreamer5-10.8.689-linux-x86_64.tar.gz.sha256)
+          test -x dist/DVBStreamer5-10.8.689-linux-x86_64/bin/tsdecrypt
+          test -s dist/DVBStreamer5-10.8.689-linux-x86_64/bin/tsdecrypt.bin
+      - name: Upload experimental portable bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: DVBStreamer5-10.8.689-linux-x86_64-experimental
+          path: |
+            dist/DVBStreamer5-10.8.689-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.689-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
