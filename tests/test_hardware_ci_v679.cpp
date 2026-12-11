@@ -15,6 +15,16 @@ int main(){
     check(indexOf("ca0","ca",i)&&i==0,"ca index");
     check(!indexOf("ca01","ca",i)&&!indexOf("ca256","ca",i)&&!indexOf("../ca0","ca",i),"invalid name");
     check(devices("/nonexistent-dvb-ci-test").empty(),"missing device directory");
+    Json::Value cap(Json::objectValue);
+    linkCapability(cap,true,1);
+    check(cap["experimental_link_control"].asBool()&&!cap["control_supported"].asBool()&&!cap["hardware_verified"].asBool(),"experimental link distinct from verified control");
+    linkCapability(cap,true,0);check(!cap["experimental_link_control"].asBool(),"zero slots");
+    linkCapability(cap,true,33);check(!cap["experimental_link_control"].asBool(),"too many slots");
+    linkCapability(cap,false,1);check(!cap["experimental_link_control"].asBool(),"unsupported interface");
+    auto meta=diagnosticMetadata(Device{4,0,"/dev/dvb/adapter4/ca0"},"/nonexistent-dvb-ci-test");
+#ifdef __linux__
+    check(!meta["routing_verified"].asBool()&&meta["frontend_candidates"].empty(),"missing sysfs is safe");
+#endif
     Bytes p{2,0,0,0,42,0xc1,0,0,0xe1,0,0xf0,9,0x09,4,0x06,0x04,0xe1,0x23,0x52,1,0x01,
             0x1b,0xe1,0,0xf0,0};
     crc(p);Bytes out;std::string e;
