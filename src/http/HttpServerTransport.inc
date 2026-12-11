@@ -1981,6 +1981,40 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/mmi/command") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);
+                Json::CharReaderBuilder reader;std::string error;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!(isAuthorized(req)||isPanelSessionAuthorized(req))||
+                   req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Admin required";
+                }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||
+                    !input.isObject()||!input["adapter"].isInt()||!input["device"].isInt()||!input["slot"].isInt()||
+                    input["adapter"].asInt()<0||input["adapter"].asInt()>255||
+                    input["device"].asInt()<0||input["device"].asInt()>255||
+                    input["slot"].asInt()<0||input["slot"].asInt()>31||
+                    !input["revision"].isString()||!input["action"].isString()||input.isMember("answer")||input.isMember("pin")){
+                    res.result(http::status::bad_request);reply["error"]="Invalid command; PIN input not enabled";
+                }else{
+                    using namespace dvbstreamer5::media::hardware_ci;
+                    MmiCommand cmd;const auto revision=input["revision"].asString();const auto action=input["action"].asString();
+                    bool valid=!revision.empty()&&revision.size()<=20&&std::all_of(revision.begin(),revision.end(),[](char c){return c>='0'&&c<='9';});
+                    if(valid){try{cmd.revision=std::stoull(revision);}catch(...){valid=false;}}
+                    if(action=="enter")cmd.action=ServiceController::MmiAction::Enter;
+                    else if(action=="close")cmd.action=ServiceController::MmiAction::Close;
+                    else if(action=="cancel")cmd.action=ServiceController::MmiAction::Cancel;
+                    else if(action=="choose"&&input["choice"].isUInt()&&input["choice"].asUInt()<=255){
+                        cmd.action=ServiceController::MmiAction::Choose;cmd.choice=input["choice"].asUInt();
+                    }else valid=false;
+                    std::uint64_t id=0;
+                    if(!valid){res.result(http::status::bad_request);reply["error"]="Invalid MMI action or revision";}
+                    else if(!StreamCam::remoteMmiCommand(input["adapter"].asInt(),input["device"].asInt(),input["slot"].asUInt(),std::move(cmd),id)){
+                        res.result(http::status::conflict);reply["error"]="MMI disabled, busy or stale revision";
+                    }else{res.result(http::status::accepted);reply["request_id"]=std::to_string(id);reply["result"]="queued";}
+                }
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/mmi/status") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");
