@@ -85,25 +85,50 @@ private:
 };
 
 // Per-channel data only. The shared device worker owns all CA I/O.
+// Copy controller-owned information into a thread-safe per-stream snapshot.
+// DVB text is not necessarily UTF-8: preserve exact bytes as hex, and only
+// display a plain ASCII approximation (never HTML).
+inline Json::Value camInformation(const session::Info& info,bool ready,unsigned programs,bool selected){
+    Json::Value v(Json::objectValue);
+    v["session_ready"]=ready;v["application_received"]=info.application.received;
+    v["ca_info_received"]=info.caReceived;v["profile_received"]=info.profileReceived;
+    v["selected_program_count"]=programs;v["program_selected"]=selected;
+    v["caids"]=Json::Value(Json::arrayValue);
+    for(auto id:info.caids)v["caids"].append(static_cast<unsigned>(id));
+    if(info.application.received){
+        v["application_type"]=static_cast<unsigned>(info.application.type);
+        v["manufacturer_id"]=static_cast<unsigned>(info.application.manufacturer);
+        v["manufacturer_code"]=static_cast<unsigned>(info.application.code);
+        std::string name,hex;const char* digits="0123456789ABCDEF";
+        for(auto b:info.application.menuText){
+            name+=b>=32&&b<=126?static_cast<char>(b):'?';
+            hex+=digits[b>>4];hex+=digits[b&15];
+        }
+        v["menu_text_ascii"]=name;v["menu_text_hex"]=hex;
+    }
+    return v;
+}
 struct CamClient {
     explicit CamClient(std::uint16_t id):sid(id),table(id){}
     const std::uint16_t sid;ProgramTable table;mutable std::mutex mutex;
     Bytes selected;ScramblingSample sample;unsigned clearRun=0;
     std::atomic<bool> stop{false},failed{false},forward{false},detached{false};
     std::string status="waiting_pmt",error;
+    Json::Value information=camInformation(session::Info{},false,0,false);
     std::function<void(const std::string&)> onFailure;
     std::uint64_t attachedAt=0,selectionAt=0,missingSince=0;
     std::uint64_t recoveryAttempts=0, scramblingRelapses=0;
     void invalidateSelection(){
         std::lock_guard<std::mutex> l(mutex);
         forward=false;selected.clear();sample=ScramblingSample{};clearRun=0;selectionAt=0;
+        information=camInformation(session::Info{},false,0,false);
         status="recovering_cam";++recoveryAttempts;
     }
     bool forwarding()const{return forward&&!failed&&!stop;}
     void fail(const std::string& why){
         if(failed.exchange(true))return;
         forward=false;
-        {std::lock_guard<std::mutex> lock(mutex);error=why;status="error";}
+        {std::lock_guard<std::mutex> lock(mutex);error=why;status="error";information=camInformation(session::Info{},false,0,false);}
         if(!stop&&onFailure)try{onFailure(why);}catch(...){}
     }
 };
@@ -227,6 +252,7 @@ private:
                 Bytes pmt,selected;unsigned clear=0;std::uint64_t at=0;
                 {std::lock_guard<std::mutex> l(c->mutex);
                     pmt=c->table.pmt();selected=c->selected;clear=c->clearRun;at=c->selectionAt;
+                    c->information=camInformation(cam.info(),cam.ready(),static_cast<unsigned>(cam.programCount()),cam.contains(c->sid));
                     if(!cam.ready())c->status="discovering_cam";
                 }
                 if(pmt.empty()){
@@ -305,6 +331,7 @@ public:
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
         v["recovery_attempts"]=Json::UInt64(c_->recoveryAttempts);v["scrambling_relapses"]=Json::UInt64(c_->scramblingRelapses);
         v["adapter"]=adapter_;v["device"]=device_;v["sid"]=c_->sid;
+        v["cam_information"]=c_->information;
         v["forwarding"]=forwarding();v["service_limit"]=limit_;v["slot"]=slot_;return v;
     }
 private:
