@@ -18,6 +18,9 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamWaitDeadline deadline;
+    check(!deadline.expired(true,100)&&!deadline.expired(true,15099)&&deadline.expired(true,15100),"shared PMT wait bounded");
+    check(!deadline.expired(false,15101)&&!deadline.expired(true,20000),"fresh wait starts new deadline");
     CamIncidents incidents;
     Json::Value monitor(Json::objectValue),incidentCam(Json::objectValue),consumer(Json::objectValue);
     incidentCam["adapter"]=4;incidentCam["device"]=0;incidentCam["slot"]=0;incidentCam["ready"]=false;
@@ -39,6 +42,13 @@ int main(){
     consumers.resize(1);consumers[0]["recovery_outage"]["active"]=false;consumers[0]["forwarding"]=true;
     monitor["slots"][0]["ready"]=true;
     check(partial.observe(monitor,205,0).size()==1&&!partial.report()["completed"][0]["recovered"].asBool(),"missing consumer is not confirmed recovery");
+    CamArchive metricArchive;
+    Json::Value metricSample(Json::objectValue),metricSlot(Json::objectValue);
+    metricSlot["adapter"]=1;metricSlot["device"]=0;metricSlot["slot"]=0;metricSlot["ready"]=true;metricSlot["state"]="ready";metricSample["slots"].append(metricSlot);
+    metricArchive.ingest(metricSample,100);
+    metricSample["slots"][0]["ready"]=false;metricSample["slots"][0]["state"]="recovering";metricArchive.ingest(metricSample,160);
+    metricSample["slots"][0]["ready"]=true;metricSample["slots"][0]["state"]="ready";metricArchive.ingest(metricSample,220);
+    check(metricArchive.report(24,220)["summary"][0]["mttr_s"].asDouble()==60.0,"initial ready baseline counts complete incident");
     CamArchive archive;
     Json::Value observation(Json::objectValue),slot(Json::objectValue);
     slot["adapter"]=4;slot["device"]=0;slot["slot"]=0;slot["ready"]=true;slot["state"]="ready";
