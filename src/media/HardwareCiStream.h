@@ -2,6 +2,7 @@
 #include "media/HardwareCiLinuxLink.h"
 #include "media/HardwareCiSlotPolicy.h"
 #include "media/HardwareCiHistory.h"
+#include "media/HardwareCiCapabilityAudit.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -480,6 +481,14 @@ public:
          v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
     }
+    Json::Value capabilityAudit()const{
+        std::lock_guard<std::mutex> l(mutex_);
+        auto v=auditCamProfile(auditInfo_,allocationReady_&&!dead_&&!shutdown_,mmiEnabled_);
+        v["adapter"]=adapter_;v["device"]=device_;v["slot"]=slot_;v["worker_state"]=recoveryState_;
+        v["auto_route_admin_allowed"]=camRouteAllowed(adapter_,device_,slot_);
+        v["routing_verified"]=false;v["last_link_failure"]=lastLinkFailure_;
+        return v;
+    }
     Json::Value monitoringStatus()const{
         std::lock_guard<std::mutex> l(mutex_);
         Json::Value v(Json::objectValue);v["adapter"]=adapter_;v["device"]=device_;v["slot"]=slot_;
@@ -521,6 +530,7 @@ private:
     std::map<std::uint16_t,bool> releasing_; // protected by mutex_
     std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
     bool allocationReady_=false;std::vector<std::uint16_t> allocationCaids_; // mutex_
+    session::Info auditInfo_; // mutex_; only current discovery generation
     std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
     std::vector<std::shared_ptr<CamClient>> clients()const{
         std::lock_guard<std::mutex> l(mutex_);std::vector<std::shared_ptr<CamClient>> v;
@@ -578,7 +588,7 @@ private:
         std::vector<std::shared_ptr<CamClient>> v;
         {std::lock_guard<std::mutex> l(mutex_);dead_=true;recoveryState_="failed";mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
-            clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();sampleHistoryLocked(ciNow());}
+            clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();auditInfo_=session::Info{};for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();sampleHistoryLocked(ciNow());}
         condition_.notify_all();
         for(auto& c:v)c->fail(why);
     }
@@ -603,13 +613,13 @@ private:
         auto recordFailure=[&](){
             std::lock_guard<std::mutex> l(mutex_);
             linkOutage_.begin(allocationReady_,ciNow());
-            allocationReady_=false;allocationCaids_.clear();recoveryState_="recovering";
+            allocationReady_=false;allocationCaids_.clear();auditInfo_=session::Info{};recoveryState_="recovering";
             lastLinkFailure_=ciLinkFailureName(link.failure());lastLinkError_=e;sampleHistoryLocked(ciNow());
         };
         auto reconnect=[&](bool recovery){
             mailbox_.enable(false);
             link.close();selectedPrograms_.clear();
-            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();recoveryState_=recovery?"recovering":"connecting";sampleHistoryLocked(ciNow());}
+            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();auditInfo_=session::Info{};recoveryState_=recovery?"recovering":"connecting";sampleHistoryLocked(ciNow());}
             const auto until=ciNow()+(recovery?60000:15000);
             auto housekeeping=[&](){
                 for(auto& c:clients())if(c->stop||c->failed)remove(c);
@@ -648,7 +658,7 @@ private:
             }
             auto& cam=*controller;
             const auto now=ciNow();budget.observe(cam.ready(),now);
-            {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;
+            {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;auditInfo_=cam.info();
              if(cam.ready())linkOutage_.restored(now);
              recoveryState_=cam.ready()?"ready":"discovering";recoveryCycles_=budget.cycles();sampleHistoryLocked(now);}
             auto list=clients();
@@ -764,6 +774,17 @@ public:
             v["free_services"]=c.limit-c.used;result["candidates"].append(v);
         }
         result["status"]=result["candidates"].empty()?"no_eligible_cam":"recommendation_available";
+        return result;
+    }
+    static Json::Value compatibilityReport(){
+        auto result=inventory();
+        result["schema_version"]=1;result["passive_only"]=true;
+        result["active_slot_profiles"]=Json::Value(Json::arrayValue);
+        std::vector<std::shared_ptr<CamDeviceWorker>> workers;
+        {std::lock_guard<std::mutex> l(registryMutex());for(const auto& item:registry())if(auto w=item.second.lock())workers.push_back(std::move(w));}
+        for(const auto& w:workers)result["active_slot_profiles"].append(w->capabilityAudit());
+        result["requirements"]=Json::Value(Json::arrayValue);
+        for(const char* item:{"vendor_confirmed_hardware_and_driver","authorized_ci_plus_host_and_credentials","certified_content_protection_path","physical_interoperability_test"})result["requirements"].append(item);
         return result;
     }
     static Json::Value monitoringReport(){
