@@ -158,21 +158,24 @@ inline std::uint64_t ciNow(){return static_cast<std::uint64_t>(std::chrono::dura
 // to one canonical frontend/transponder and one configured capacity.
 class CamAdmission {
 public:
-    CamAdmission(std::string tune,unsigned limit):tune_(std::move(tune)),limit_(limit){}
-    bool add(const std::string& tune,unsigned limit,std::uint16_t sid,std::string& e){
+    CamAdmission(std::string tune,unsigned limit,unsigned reserve=0):tune_(std::move(tune)),limit_(limit),reserve_(std::min(reserve,limit)){}
+    bool add(const std::string& tune,unsigned limit,std::uint16_t sid,std::string& e,unsigned priority=1){
         if(tune!=tune_||limit!=limit_){e="CAM transponder or service limit differs";return false;}
         if(!sid){e="CAM service invalid";return false;}
         auto it=ids_.find(sid);
         if(it!=ids_.end()){if(it->second>=32){e="CAM consumer limit reached";return false;}++it->second;return true;}
         if(ids_.size()>=limit_){e="CAM service limit reached";return false;}
+        if(priority<2&&ids_.size()>=limit_-reserve_){e="CAM capacity reserved for high priority";return false;}
         ids_.emplace(sid,1);return true;
     }
     void remove(std::uint16_t sid){auto it=ids_.find(sid);if(it!=ids_.end()&&!--it->second)ids_.erase(it);}
     bool compatible(const std::string& tune,unsigned limit)const{return tune==tune_&&limit==limit_;}
     unsigned consumers(std::uint16_t sid)const{auto it=ids_.find(sid);return it==ids_.end()?0:it->second;}
     std::size_t size()const{return ids_.size();}
+    unsigned reserve()const{return reserve_;}
+    const std::map<std::uint16_t,unsigned>& services()const{return ids_;}
 private:
-    std::string tune_;unsigned limit_;std::map<std::uint16_t,unsigned> ids_;
+    std::string tune_;unsigned limit_,reserve_;std::map<std::uint16_t,unsigned> ids_;
 };
 // No PIN persistence or logging. A single outstanding command per slot,
 // discarded on reconnect. Callers must serialize access to worker lifetime.
@@ -198,22 +201,44 @@ inline bool mmiSlotConfigured(int adapter,int device,unsigned slot){
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_MMI_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
 }
+// Startup-only per-slot reserve: exact adapter:device:slot=count, 0..16.
+inline unsigned camReserveForSlot(const std::string& list,int adapter,int device,unsigned slot){
+    if(adapter<0||adapter>255||device<0||device>255||slot>31||list.size()>4096)return 0;
+    const auto key=std::to_string(adapter)+":"+std::to_string(device)+":"+std::to_string(slot)+"=";
+    unsigned result=0;bool found=false;
+    for(std::size_t pos=0;pos<list.size();){
+        auto end=list.find(',',pos);if(end==std::string::npos)end=list.size();
+        if(list.compare(pos,key.size(),key)==0){
+            if(found||end<pos+key.size())return 0;
+            found=true;auto value=list.substr(pos+key.size(),end-pos-key.size());
+            if(value.empty()||value.size()>2||!std::all_of(value.begin(),value.end(),[](char c){return c>='0'&&c<='9';}))return 0;
+            result=static_cast<unsigned>(std::stoul(value));if(result>16)return 0;
+        }
+        pos=end+1;
+    }
+    return result;
+}
+inline unsigned camConfiguredReserve(int adapter,int device,unsigned slot){
+    static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_RESERVED_CAPACITY");return p?std::string(p):std::string();}();
+    return camReserveForSlot(configured,adapter,device,slot);
+}
 // Advisory routing only. A matching CAID is not proof of entitlement or TS routing.
 struct CamCandidate {
-    int adapter=0,device=0;unsigned slot=0,limit=0,used=0,consumers=0;
+    int adapter=0,device=0;unsigned slot=0,limit=0,used=0,consumers=0,reserve=0;
     bool ready=false,routeAllowed=false,sameTune=false,releasing=false;
     std::vector<std::uint16_t> caids;
 };
-inline bool camCandidateEligible(const CamCandidate& c,const std::vector<std::uint16_t>& required){
+inline bool camCandidateEligible(const CamCandidate& c,const std::vector<std::uint16_t>& required,unsigned priority=1){
     if(!c.ready||!c.routeAllowed||!c.sameTune||c.releasing||!c.limit||
        c.used>c.limit||c.consumers>=32||(!c.consumers&&c.used>=c.limit)||required.empty())return false;
+    if(!c.consumers&&priority<2&&c.used>=c.limit-std::min(c.reserve,c.limit))return false;
     return std::any_of(required.begin(),required.end(),[&](auto id){
         return std::find(c.caids.begin(),c.caids.end(),id)!=c.caids.end();
     });
 }
-inline std::vector<CamCandidate> rankCamCandidates(std::vector<CamCandidate> candidates,const std::vector<std::uint16_t>& required){
+inline std::vector<CamCandidate> rankCamCandidates(std::vector<CamCandidate> candidates,const std::vector<std::uint16_t>& required,unsigned priority=1){
     candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& c){
-        return !camCandidateEligible(c,required);
+        return !camCandidateEligible(c,required,priority);
     }),candidates.end());
     std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
         if(bool(a.consumers)!=bool(b.consumers))return bool(a.consumers);
@@ -252,6 +277,7 @@ inline unsigned camSidPriority(std::uint16_t sid){
     static const std::string low=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_LOW_PRIORITY_SIDS");return p?std::string(p):std::string();}();
     return camSidInList(high,sid)?2:camSidInList(low,sid)?0:1;
 }
+inline unsigned camClientPriority(const CamClient& c){return c.priority<0?camSidPriority(c.sid):static_cast<unsigned>(c.priority);}
 struct CamWaitEntry {
     std::shared_ptr<CamClient> client;unsigned priority=1;std::uint64_t since=0;
     std::uint64_t timeoutMs=30000;
@@ -340,7 +366,7 @@ inline Json::Value mmiPublicState(const ServiceController& cam){
 class CamDeviceWorker {
 public:
     CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
-        adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit),mmiEnabled_(enableMmi){}
+        adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit,camConfiguredReserve(adapter,device,slot)),mmiEnabled_(enableMmi){}
     ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e,const std::vector<std::uint16_t>* automaticCaids=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
@@ -352,10 +378,11 @@ public:
             CamCandidate candidate;candidate.limit=limit_;candidate.used=static_cast<unsigned>(admission_.size());
             candidate.consumers=admission_.consumers(c->sid);candidate.ready=allocationReady_;
             candidate.routeAllowed=camRouteAllowed(adapter_,device_,slot_);candidate.sameTune=tune==tune_;
-            candidate.releasing=releasing;candidate.caids=allocationCaids_;
-            if(waitTurn||!camCandidateEligible(candidate,*automaticCaids)){e="CAM automatic admission changed";return false;}
+            candidate.releasing=releasing;candidate.caids=allocationCaids_;candidate.reserve=admission_.reserve();
+            if(waitTurn||!camCandidateEligible(candidate,*automaticCaids,camClientPriority(*c))){e="CAM automatic admission changed";return false;}
         }
-        if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e)){
+        if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e,camClientPriority(*c))){
+            lastAdmissionError_=releasing?"CAM service release pending":waitTurn?"CAM requests waiting":e;
             if(automaticCaids){e="CAM automatic admission unavailable";return false;}
             const auto wait=c->waitSeconds<0?(camWaitEnabled()?30:0):c->waitSeconds;
             if(!wait||!thread_.joinable()||waiting_.size()>=64){
@@ -364,10 +391,10 @@ public:
                 return false;
             }
             {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_cam_capacity";}
-            waiting_.push_back({c,c->priority<0?camSidPriority(c->sid):static_cast<unsigned>(c->priority),ciNow(),static_cast<std::uint64_t>(wait)*1000});
+            waiting_.push_back({c,camClientPriority(*c),ciNow(),static_cast<std::uint64_t>(wait)*1000});
             e.clear();return true;
         }
-        c->attachedAt=ciNow();clients_.emplace(c->sid,c);
+        lastAdmissionError_.clear();c->attachedAt=ciNow();clients_.emplace(c->sid,c);
         if(!thread_.joinable()){
             try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){failAll(e.what());}catch(...){failAll("CAM worker exception");}});}
             catch(const std::exception& ex){eraseClientLocked(c);e=ex.what();return false;}
@@ -387,7 +414,10 @@ public:
     Json::Value mmiStatus()const{
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
-        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
+        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["priority_reserve"]=admission_.reserve();v["route_allowed"]=camRouteAllowed(adapter_,device_,slot_);v["ready"]=allocationReady_&&!dead_&&!shutdown_;
+         v["last_admission_error"]=lastAdmissionError_;v["services"]=Json::Value(Json::arrayValue);
+         for(const auto& item:admission_.services()){Json::Value service(Json::objectValue);service["sid"]=item.first;service["consumers"]=item.second;v["services"].append(service);}
+         v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
     }
     CamCandidate candidate(const std::string& tune,std::uint16_t sid)const{
@@ -395,7 +425,7 @@ public:
         CamCandidate c;c.adapter=adapter_;c.device=device_;c.slot=slot_;c.limit=limit_;
         c.used=static_cast<unsigned>(admission_.size());c.consumers=admission_.consumers(sid);
         c.ready=allocationReady_&&!dead_&&!shutdown_;c.routeAllowed=camRouteAllowed(adapter_,device_,slot_);
-        c.sameTune=tune==tune_;c.releasing=releasing_.count(sid)!=0;c.caids=allocationCaids_;return c;
+        c.sameTune=tune==tune_;c.releasing=releasing_.count(sid)!=0;c.caids=allocationCaids_;c.reserve=admission_.reserve();return c;
     }
     unsigned limit()const{return limit_;}
     bool mmiEnabled()const{return mmiEnabled_;}
@@ -406,6 +436,7 @@ private:
     const bool mmiEnabled_;MmiMailbox mailbox_;
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
+    std::string lastAdmissionError_; // mutex_
     std::vector<CamWaitEntry> waiting_; // mutex_
     std::map<std::uint16_t,bool> releasing_; // protected by mutex_
     std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
@@ -452,7 +483,7 @@ private:
             std::stable_sort(waiting_.begin(),waiting_.end(),[&](const auto& a,const auto& b){return camWaitBefore(a,b,admission_,now);});
             for(auto it=waiting_.begin();it!=waiting_.end();){
                 auto c=it->client;std::string error;
-                if(releasing_.count(c->sid)||!admission_.add(tune_,limit_,c->sid,error)){++it;continue;}
+                if(releasing_.count(c->sid)||!admission_.add(tune_,limit_,c->sid,error,it->priority)){++it;continue;}
                 c->attachedAt=now;clients_.emplace(c->sid,c);
                 {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_pmt";}
                 it=waiting_.erase(it);
@@ -632,6 +663,13 @@ public:
         result["status"]=result["candidates"].empty()?"no_eligible_cam":"recommendation_available";
         return result;
     }
+    static Json::Value allocationStatus(){
+        std::vector<std::pair<std::tuple<int,int,unsigned>,std::shared_ptr<CamDeviceWorker>>> workers;
+        {std::lock_guard<std::mutex> l(registryMutex());for(const auto& item:registry())if(auto w=item.second.lock())workers.emplace_back(item.first,std::move(w));}
+        Json::Value result(Json::objectValue);result["active_workers"]=Json::Value(Json::arrayValue);
+        for(const auto& item:workers){auto v=item.second->mmiStatus();v.removeMember("mmi");v["adapter"]=std::get<0>(item.first);v["device"]=std::get<1>(item.first);v["slot"]=std::get<2>(item.first);result["active_workers"].append(v);}
+        return result;
+    }
     static Json::Value remoteMmiStatus(int adapter,int device,unsigned slot){
         std::shared_ptr<CamDeviceWorker> worker;
         {std::lock_guard<std::mutex> l(registryMutex());
@@ -678,7 +716,7 @@ public:
                 std::vector<CamCandidate> candidates;
                 for(const auto& item:registry())if(std::get<0>(item.first)==adapter_)
                     if(auto worker=item.second.lock())candidates.push_back(worker->candidate(tune_,c_->sid));
-                for(const auto& candidate:rankCamCandidates(std::move(candidates),caids)){
+                for(const auto& candidate:rankCamCandidates(std::move(candidates),caids,camClientPriority(*c_))){
                     auto it=registry().find({candidate.adapter,candidate.device,candidate.slot});
                     if(it==registry().end())continue;
                     if(auto worker=it->second.lock()){
