@@ -574,6 +574,16 @@ StreamConfig StreamConfig::fromJson(const Json::Value& root) {
     config.xmltvChannelId = root.get("xmltv_channel_id", "").asString().substr(0, 256);
     config.tvgId = root.get("tvg_id", "").asString().substr(0, 128);
     config.conditionalAccessClient = root.get("conditional_access_client", "").asString();
+    if(root.isMember("hardware_ci_assignment")){
+        const auto& v=root["hardware_ci_assignment"];
+        config.hardwareCiAssignment=v.isString()&&(v.asString()=="inherit"||v.asString()=="manual"||v.asString()=="auto")?v.asString():"manual";
+    }
+    if(root.isMember("hardware_ci_priority")){
+        const auto& v=root["hardware_ci_priority"];config.hardwareCiPriority=v.isInt()&&v.asInt()>=-1&&v.asInt()<=2?v.asInt():-1;
+    }
+    if(root.isMember("hardware_ci_wait_seconds")){
+        const auto& v=root["hardware_ci_wait_seconds"];config.hardwareCiWaitSeconds=v.isInt()&&v.asInt()>=-1&&v.asInt()<=120?v.asInt():0;
+    }
     if(root.isMember("hardware_ci_slot")){
         const auto& slot=root["hardware_ci_slot"];
         config.hardwareCiSlot=slot.isInt()&&slot.asInt()>=0&&slot.asInt()<=31?slot.asInt():-1;
@@ -713,6 +723,9 @@ Json::Value StreamConfig::toJson() const {
     root["hardware_ci_device"] = hardwareCiDevice;
     root["hardware_ci_limit"] = hardwareCiLimit;
     root["hardware_ci_slot"] = hardwareCiSlot;
+    root["hardware_ci_assignment"] = hardwareCiAssignment;
+    root["hardware_ci_priority"] = hardwareCiPriority;
+    root["hardware_ci_wait_seconds"] = hardwareCiWaitSeconds;
     root["ca_ecm_pid"] = caEcmPidOverride;
     Json::Value extraOutputs(Json::arrayValue);
     for (const auto& output : additionalOutputs) {
