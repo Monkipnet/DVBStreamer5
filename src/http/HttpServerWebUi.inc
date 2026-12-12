@@ -13593,10 +13593,15 @@ async function hardwareCiMonitoring(root){
         const details=make('details');details.append(make('summary',l('История событий','Event history','Povijest događaja','Ereignisverlauf')));
         for(const e of (h.events||[]).slice().reverse())details.append(make('p','+'+e.at_monotonic_ms+' ms · '+e.state+' · '+e.reason));card.append(details);
       }
+      const incidents=data.incidents||{};
+      for(const row of [...(incidents.active||[]),...(incidents.completed||[]).slice(-20).reverse()]){
+        content.append(make('p','CA '+row.slot+' · '+row.status+' · '+row.duration_s+' s · SID '+(row.sids||[]).join(', ')));
+      }
     }catch(e){if(root.isConnected){snapshot=null;download.disabled=true;content.textContent=e.message||String(e);}}
     finally{refresh.disabled=false;}
   }
-  refresh.onclick=load;await load();
+  refresh.onclick=()=>{if(!refresh.disabled)load();};await load();
+  const timer=setInterval(()=>{if(!root.isConnected){clearInterval(timer);return;}if(!refresh.disabled)load();},5000);
 }
 async function hardwareCiArchivePanel(root){
   const l=graphicsText,make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
@@ -13613,7 +13618,7 @@ async function hardwareCiArchivePanel(root){
     if(!root.isConnected)return;snapshot=d;output.replaceChildren();json.disabled=csv.disabled=false;
     output.append(make('p',l('Почасовые данные, только наблюдаемое время','Hourly data, observed time only','Satni podaci, samo promatrano vrijeme','Stundendaten, nur beobachtete Zeit')));
     if(d.storage_error)output.append(make('p',d.storage_error));
-    for(const s of d.summary||[])output.append(make('p','CA '+s.slot+' · '+Number(s.readiness_percent).toFixed(2)+'% · '+Number(s.observed_s)+' s'));
+    for(const s of d.summary||[])output.append(make('p','CA '+s.slot+' · '+Number(s.readiness_percent).toFixed(2)+'% · '+Number(s.observed_s)+' s · MTTR '+(s.mttr_s==null?'—':Number(s.mttr_s).toFixed(1)+' s')+' · '+l('Готовое время / инцидент','Ready time / incident','Spremno vrijeme / incident','Bereitschaftszeit / Vorfall')+' '+(s.observed_ready_seconds_per_completed_incident==null?'—':Number(s.observed_ready_seconds_per_completed_incident).toFixed(1)+' s')));
     const events=make('details');events.append(make('summary',l('Журнал событий','Event log','Dnevnik događaja','Ereignisprotokoll')));
     for(const e of (d.events||[]).slice(-200).reverse())events.append(make('p',new Date(Number(e.at)*1000).toISOString()+' · '+e.slot+' · '+e.state));output.append(events);
   }catch(e){if(root.isConnected)output.textContent=e.message||String(e);}finally{select.disabled=false;}}
