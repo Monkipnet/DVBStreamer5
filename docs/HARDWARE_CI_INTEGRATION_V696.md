@@ -33,3 +33,6 @@ published candidate contains an integration report recording both commit IDs.
 The staging artifact is not an approved candidate. This gate does not merge,
 deploy, or certify hardware. Repeat the ancestry check immediately before any
 later merge, because main can change after the gate runs.
+
+## V697 main integration
+The exact V696.1 commit fb2513bc637722f57c76bedb8028812a2235d8d5 passed all four jobs in run 49026119762: 55/55 application CTest, 26/26 native media tests, eight hardware CI programs, 23 additional regression groups, Billing HTTP, portable and named systemd acceptance, and the final ancestry/checksum gate. At integration preparation, main was 05370a2cc15df0af5e969a0969d9e34ad6723ead, 174 commits behind that tested candidate, with no divergent main commits. V697 changes the version and CI wiring only: the standard main workflow now builds the registered CAM stress executable, and the independent final gate also runs on main. New V697 runs must pass separately; physical CAM and CI+ qualification remain outstanding. No production service installation or external stable-site publication is implied.
