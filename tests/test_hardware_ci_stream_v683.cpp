@@ -1,4 +1,5 @@
 #include "media/HardwareCiStream.h"
+#include "media/HardwareCiArchive.h"
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -17,6 +18,18 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamArchive archive;
+    Json::Value observation(Json::objectValue),slot(Json::objectValue);
+    slot["adapter"]=4;slot["device"]=0;slot["slot"]=0;slot["ready"]=true;slot["state"]="ready";
+    observation["slots"].append(slot);archive.ingest(observation,3590);
+    archive.ingest(observation,3650);
+    auto archived=archive.report(24,3650);
+    check(archived["buckets"].size()==2&&archived["summary"][0]["observed_s"].asUInt64()==60,"hour boundary accounting");
+    observation["slots"][0]["ready"]=false;observation["slots"][0]["state"]="recovering";
+    archive.ingest(observation,3710);archive.ingest(observation,3770);
+    archived=archive.report(24,3770);check(archived["summary"][0]["ready_s"].asUInt64()==120&&archived["summary"][0]["observed_s"].asUInt64()==180,"sampled readiness");
+    archive.ingest(observation,4000);check(archive.report(24,4000)["summary"][0]["observed_s"].asUInt64()==180,"unobserved gaps excluded");
+    check(CamArchive::retention("7")==7&&CamArchive::retention("99")==30,"bounded retention");
     CamHistory history;
     history.observe(1000,true,1,2,0,"ready","none");
     history.observe(6000,false,1,2,1,"recovering","module_missing");
