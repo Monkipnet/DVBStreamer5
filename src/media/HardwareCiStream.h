@@ -141,14 +141,17 @@ public:
     CamAdmission(std::string tune,unsigned limit):tune_(std::move(tune)),limit_(limit){}
     bool add(const std::string& tune,unsigned limit,std::uint16_t sid,std::string& e){
         if(tune!=tune_||limit!=limit_){e="CAM transponder or service limit differs";return false;}
-        if(!sid||ids_.count(sid)){e="CAM service already reserved or invalid";return false;}
+        if(!sid){e="CAM service invalid";return false;}
+        auto it=ids_.find(sid);
+        if(it!=ids_.end()){if(it->second>=32){e="CAM consumer limit reached";return false;}++it->second;return true;}
         if(ids_.size()>=limit_){e="CAM service limit reached";return false;}
-        ids_.emplace(sid,true);return true;
+        ids_.emplace(sid,1);return true;
     }
-    void remove(std::uint16_t sid){ids_.erase(sid);}
+    void remove(std::uint16_t sid){auto it=ids_.find(sid);if(it!=ids_.end()&&!--it->second)ids_.erase(it);}
+    unsigned consumers(std::uint16_t sid)const{auto it=ids_.find(sid);return it==ids_.end()?0:it->second;}
     std::size_t size()const{return ids_.size();}
 private:
-    std::string tune_;unsigned limit_;std::map<std::uint16_t,bool> ids_;
+    std::string tune_;unsigned limit_;std::map<std::uint16_t,unsigned> ids_;
 };
 // No PIN persistence or logging. A single outstanding command per slot,
 // discarded on reconnect. Callers must serialize access to worker lifetime.
@@ -253,11 +256,12 @@ public:
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
+        if(releasing_.count(c->sid)){e="CAM service release pending";return false;}
         if(!admission_.add(tune,limit,c->sid,e))return false;
         c->attachedAt=ciNow();clients_.emplace(c->sid,c);
         if(!thread_.joinable()){
             try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){failAll(e.what());}catch(...){failAll("CAM worker exception");}});}
-            catch(const std::exception& ex){clients_.erase(c->sid);admission_.remove(c->sid);e=ex.what();return false;}
+            catch(const std::exception& ex){eraseClientLocked(c);e=ex.what();return false;}
         }
         return true;
     }
@@ -271,7 +275,7 @@ public:
     Json::Value mmiStatus()const{
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
-        v["active_clients"]=static_cast<unsigned>(count());v["mmi"]=mailbox_.status();
+        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;}v["mmi"]=mailbox_.status();
         return v;
     }
     unsigned limit()const{return limit_;}
@@ -282,16 +286,35 @@ private:
     int adapter_,device_;unsigned limit_,slot_;std::string tune_;CamAdmission admission_;
     const bool mmiEnabled_;MmiMailbox mailbox_;
     mutable std::mutex mutex_;std::condition_variable condition_;
-    std::map<std::uint16_t,std::shared_ptr<CamClient>> clients_;
+    std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
+    std::map<std::uint16_t,bool> releasing_; // protected by mutex_
+    std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
     std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
     std::vector<std::shared_ptr<CamClient>> clients()const{
         std::lock_guard<std::mutex> l(mutex_);std::vector<std::shared_ptr<CamClient>> v;
         for(const auto& p:clients_)v.push_back(p.second);return v;
     }
+    void eraseClientLocked(const std::shared_ptr<CamClient>& c){
+        auto range=clients_.equal_range(c->sid);
+        for(auto it=range.first;it!=range.second;++it)if(it->second==c){
+            clients_.erase(it);admission_.remove(c->sid);break;
+        }
+        c->detached=true;
+    }
     void remove(const std::shared_ptr<CamClient>& c){
-        {std::lock_guard<std::mutex> l(mutex_);
-            clients_.erase(c->sid);admission_.remove(c->sid);c->detached=true;}
+        {std::lock_guard<std::mutex> l(mutex_);eraseClientLocked(c);}
         condition_.notify_all();
+    }
+    // Serialize the last-owner release decision with new admissions.
+    bool releaseNeeded(const std::shared_ptr<CamClient>& c,bool selected){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(c->detached)return false;
+        if(!selected||admission_.consumers(c->sid)>1){
+            eraseClientLocked(c);
+            if(!selected)releasing_.erase(c->sid);
+            condition_.notify_all();return false;
+        }
+        releasing_[c->sid]=true;return true;
     }
     void failAll(const std::string& why){
         std::vector<std::shared_ptr<CamClient>> v;
@@ -318,7 +341,8 @@ private:
         if(shutdown_)return;
         auto reconnect=[&](){
             mailbox_.enable(false);
-            link.close();
+            link.close();selectedPrograms_.clear();
+            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();}
             const auto until=ciNow()+15000;
             while(!shutdown_&&ciNow()<until){
                 bool wanted=false;
@@ -351,9 +375,14 @@ private:
             // removed from admission until its CA_PMT release is acknowledged.
             for(auto& c:list){
                 if(!c->stop&&!c->failed)continue;
-                if(!cam.contains(c->sid)){remove(c);continue;}
-                if(cam.canChange())cam.stopProgram(c->sid);
+                const bool selected=cam.contains(c->sid);
+                if(!selected)selectedPrograms_.erase(c->sid);
+                if(releaseNeeded(c,selected)&&cam.canChange())cam.stopProgram(c->sid);
             }
+            // Stable first live consumer is the PMT authority for each SID.
+            // Other consumers may join only after their local PMT matches it.
+            std::map<std::uint16_t,std::shared_ptr<CamClient>> leaders;
+            for(auto& c:list)if(!c->detached&&!c->stop&&!c->failed)leaders.emplace(c->sid,c);
             for(auto& c:list){
                 if(c->detached||c->stop||c->failed)continue;
                 Bytes pmt,selected;unsigned clear=0;std::uint64_t at=0;
@@ -369,9 +398,24 @@ private:
                 }
                 c->missingSince=0;
                 if(!cam.ready())continue;
-                if(pmt!=selected){
+                auto canonical=selectedPrograms_.find(c->sid);
+                const bool matches=canonical!=selectedPrograms_.end()&&canonical->second==pmt&&cam.contains(c->sid);
+                if(!matches){
+                    if(leaders.at(c->sid)!=c){
+                        std::lock_guard<std::mutex> l(c->mutex);
+                        c->forward=false;c->selected.clear();c->clearRun=0;c->selectionAt=0;c->status="waiting_shared_pmt";
+                        continue;
+                    }
                     if(!cam.canChange())continue;
+                    // Close all local gates before a shared PMT update.
+                    for(auto& peer:list)if(peer->sid==c->sid){
+                        std::lock_guard<std::mutex> l(peer->mutex);
+                        peer->forward=false;peer->selected.clear();peer->clearRun=0;peer->selectionAt=0;
+                    }
                     if(!(cam.contains(c->sid)?cam.update(pmt,e):cam.select(pmt,e))){c->fail(e);continue;}
+                    selectedPrograms_[c->sid]=pmt;
+                }
+                if(pmt!=selected||!matches){
                     {std::lock_guard<std::mutex> l(c->mutex);c->selected=pmt;c->sample=ScramblingSample{};
                         c->clearRun=0;c->selectionAt=now;c->forward=false;c->status="waiting_clear_ts";}
                     continue;
