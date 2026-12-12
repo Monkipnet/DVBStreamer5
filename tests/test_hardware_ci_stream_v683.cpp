@@ -1,5 +1,6 @@
 #include "media/HardwareCiStream.h"
 #include "media/HardwareCiArchive.h"
+#include "media/HardwareCiQualification.h"
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -18,6 +19,20 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamQualification qualification;
+    check(qualification.start(900,1000)&&!qualification.start(900,1000),"single qualification session");
+    Json::Value samples(Json::arrayValue),measurement(Json::objectValue);
+    measurement["stream_id"]="test";measurement["generation"]="1";measurement["forwarding"]=true;
+    measurement["input_bps"]=1000;measurement["output_payload_bps"]=900;measurement["input_cc_errors"]=0;
+    measurement["output_payload_packets"]=100;measurement["output_scrambled_packets"]=0;samples.append(measurement);
+    qualification.observe(samples,1000);samples[0]["input_cc_errors"]=2;samples[0]["output_payload_packets"]=120;
+    qualification.observe(samples,6000);
+    auto qualificationReport=qualification.report(6000);
+    check(qualificationReport["streams"][0]["observed_ms"].asUInt64()==5000&&qualificationReport["streams"][0]["input_cc_delta"].asUInt64()==2,"qualification observed interval");
+    samples[0]["generation"]="2";qualification.observe(samples,11000);qualification.observe(samples,31000);
+    qualificationReport=qualification.report(31000);
+    check(qualificationReport["streams"][0]["gaps"].asUInt64()==2&&qualificationReport["streams"][0]["restarts"].asUInt64()==1,"qualification generation and gap");
+    check(qualification.report(901000)["state"].asString()=="completed","qualification deadline");
     CamWaitDeadline deadline;
     check(!deadline.expired(true,100)&&!deadline.expired(true,15099)&&deadline.expired(true,15100),"shared PMT wait bounded");
     check(!deadline.expired(false,15101)&&!deadline.expired(true,20000),"fresh wait starts new deadline");
