@@ -18,3 +18,18 @@ Do not merge based on this historical comparison alone; repeat against current m
 No physical DVB hardware, real CAM or sustained live transport measurements in CI.
 CI+ authentication remains unimplemented. Main is not changed by this branch.
 No live deployment or stable publication is authorized by software checks alone.
+
+## V696.1 final software gate
+The V696 run 49025825233 reported success for all eight hardware CI programs,
+23 selected regression groups, and 26/26 native media core tests (5.75 seconds).
+Full-build was still running when this checkpoint was prepared.
+The V696 candidate comparison against main was 171 ahead, 0 behind, 34 changed files.
+
+V696.1 separates staging from candidate publication. The integration-gate job
+requires successful completion of all three test jobs, fetches current main,
+checks that main is an ancestor of the exact candidate commit, downloads the
+staged archive from the same workflow run, and checks its SHA256 again. The
+published candidate contains an integration report recording both commit IDs.
+The staging artifact is not an approved candidate. This gate does not merge,
+deploy, or certify hardware. Repeat the ancestry check immediately before any
+later merge, because main can change after the gate runs.
