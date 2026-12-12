@@ -85,6 +85,25 @@ private:
     std::uint16_t sid_,pid_=0x1fff;Section pat_,pmtSection_;Bytes pmt_;std::vector<std::uint16_t> pids_;
 };
 
+// Extract CA descriptors from both PMT program and elementary stream loops.
+// Reuse the strict CA_PMT validator before walking lengths.
+inline std::vector<std::uint16_t> pmtCaids(const Bytes& pmt){
+    Bytes checked;std::string error;std::vector<std::uint16_t> ids;
+    if(!caPmt(pmt,3,1,checked,error))return ids;
+    const auto end=pmt.size()-4;
+    auto scan=[&](std::size_t start,std::size_t size){
+        for(auto i=start;i<start+size;i+=2+pmt[i+1]){
+            if(pmt[i]==9){const auto id=session::get16(pmt,i+2);
+                if(id&&std::find(ids.begin(),ids.end(),id)==ids.end())ids.push_back(id);}
+        }
+    };
+    const auto programLength=std::size_t(session::get16(pmt,10)&0xfff);
+    scan(12,programLength);
+    for(auto i=12+programLength;i<end;){
+        const auto n=std::size_t(session::get16(pmt,i+3)&0xfff);scan(i+5,n);i+=5+n;
+    }
+    std::sort(ids.begin(),ids.end());return ids;
+}
 // Per-channel data only. The shared device worker owns all CA I/O.
 // Copy controller-owned information into a thread-safe per-stream snapshot.
 // DVB text is not necessarily UTF-8: preserve exact bytes as hex, and only
@@ -209,6 +228,10 @@ inline bool camRouteAllowed(int adapter,int device,unsigned slot){
     return mmiSlotAllowed(configured,adapter,device,slot);
 }
 // Opt-in waiting on the already selected physical slot; never preempt live services.
+inline bool camAutoAssignmentEnabled(){
+    static const bool enabled=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_AUTO_ASSIGN");return p&&std::string(p)=="1";}();
+    return enabled;
+}
 inline bool camWaitEnabled(){
     static const bool enabled=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_WAIT_QUEUE");return p&&std::string(p)=="1";}();
     return enabled;
@@ -317,13 +340,21 @@ public:
     CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
         adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit),mmiEnabled_(enableMmi){}
     ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
-    bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
+    bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e,const std::vector<std::uint16_t>* automaticCaids=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
         if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
         const bool releasing=releasing_.count(c->sid)!=0;
         const bool waitTurn=!waiting_.empty()&&!admission_.consumers(c->sid);
+        if(automaticCaids){
+            CamCandidate candidate;candidate.limit=limit_;candidate.used=static_cast<unsigned>(admission_.size());
+            candidate.consumers=admission_.consumers(c->sid);candidate.ready=allocationReady_;
+            candidate.routeAllowed=camRouteAllowed(adapter_,device_,slot_);candidate.sameTune=tune==tune_;
+            candidate.releasing=releasing;candidate.caids=allocationCaids_;
+            if(waitTurn||!camCandidateEligible(candidate,*automaticCaids)){e="CAM automatic admission changed";return false;}
+        }
         if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e)){
+            if(automaticCaids){e="CAM automatic admission unavailable";return false;}
             if(!camWaitEnabled()||!thread_.joinable()||waiting_.size()>=64){
                 if(releasing)e="CAM service release pending";
                 else if(waitTurn)e="CAM requests waiting";
@@ -617,6 +648,43 @@ public:
     bool start(std::string& error,std::function<void(const std::string&)> onFailure={}){
         if(worker_||c_->stop||slot_>=32){error="CAM already started, stopped or invalid slot";return false;}
         c_->onFailure=std::move(onFailure);
+        // The shared DVB subscriber is already running. Never wait with the
+        // registry or client mutex held; no hardware I/O on the subscriber.
+        if(camAutoAssignmentEnabled()){
+            bool available=false;
+            {std::lock_guard<std::mutex> lock(registryMutex());
+             for(const auto& item:registry())if(std::get<0>(item.first)==adapter_)
+                 if(auto worker=item.second.lock()){auto c=worker->candidate(tune_,c_->sid);
+                     if(c.ready&&c.routeAllowed&&c.sameTune){available=true;break;}}}
+            std::vector<std::uint16_t> caids;
+            if(available){
+                const auto until=ciNow()+2000;
+                do{
+                    {std::lock_guard<std::mutex> l(c_->mutex);caids=pmtCaids(c_->table.pmt());}
+                    if(!caids.empty()||c_->stop||ciNow()>=until)break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }while(true);
+            }
+            if(c_->stop){error="CAM start cancelled";return false;}
+            if(!caids.empty()){
+                std::lock_guard<std::mutex> lock(registryMutex());
+                std::vector<CamCandidate> candidates;
+                for(const auto& item:registry())if(std::get<0>(item.first)==adapter_)
+                    if(auto worker=item.second.lock())candidates.push_back(worker->candidate(tune_,c_->sid));
+                for(const auto& candidate:rankCamCandidates(std::move(candidates),caids)){
+                    auto it=registry().find({candidate.adapter,candidate.device,candidate.slot});
+                    if(it==registry().end())continue;
+                    if(auto worker=it->second.lock()){
+                        if(!worker->attach(c_,tune_,candidate.limit,error,&caids))continue;
+                        {std::lock_guard<std::mutex> l(c_->mutex);
+                         device_=candidate.device;slot_=candidate.slot;limit_=candidate.limit;
+                         assignment_="automatic_active_cam";}
+                        worker_=std::move(worker);error.clear();return true;
+                    }
+                }
+            }
+            {std::lock_guard<std::mutex> l(c_->mutex);assignment_=available?"manual_fallback_no_eligible_cam":"manual_fallback_no_active_cam";}
+        }
         std::lock_guard<std::mutex> lock(registryMutex());
         auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
         if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_,mmiSlotConfigured(adapter_,device_,slot_));entry=worker;}
@@ -650,12 +718,13 @@ public:
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
         v["recovery_attempts"]=Json::UInt64(c_->recoveryAttempts);v["scrambling_relapses"]=Json::UInt64(c_->scramblingRelapses);
         v["adapter"]=adapter_;v["device"]=device_;v["sid"]=c_->sid;
-        v["cam_information"]=c_->information;
+        v["cam_information"]=c_->information;v["cam_assignment"]=assignment_;
         v["forwarding"]=forwarding();v["service_limit"]=limit_;v["slot"]=slot_;return v;
     }
 private:
     int adapter_,device_;std::string tune_;unsigned limit_,slot_;std::shared_ptr<CamClient> c_;
     std::shared_ptr<CamDeviceWorker> worker_;
+    std::string assignment_="manual"; // protected by c_->mutex
     using Registry=std::map<std::tuple<int,int,unsigned>,std::weak_ptr<CamDeviceWorker>>;
     static Registry& registry(){static Registry r;return r;}
     static std::mutex& registryMutex(){static std::mutex m;return m;}
