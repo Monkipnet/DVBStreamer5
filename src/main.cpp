@@ -15,6 +15,8 @@
 #include "StreamManager.h"
 #include "HttpServer.h"
 #include "AppVersion.h"
+#include "media/HardwareCiStream.h"
+#include "media/HardwareCiArchive.h"
 
 // Process composition: load durable configuration, apply fail-open host networking,
 // initialize CA/notifications/stream orchestration, start the HTTP control plane,
@@ -58,6 +60,8 @@ int main() {
 
     TelegramNotifier notifier(configManager);
     StreamManager streamManager(configManager, notifier);
+    using namespace dvbstreamer5::media::hardware_ci;
+    CamArchiveCollector camArchive(configManager.configDirectory(),[]{return StreamCam::monitoringReport();});
 
     boost::asio::io_context ioc;
     HttpServer server(ioc, configManager, streamManager);
