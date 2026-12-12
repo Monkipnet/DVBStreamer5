@@ -307,6 +307,8 @@ public:
     Json::Value broadcastGraphicsSnapshot();
     bool saveBroadcastGraphics(const Json::Value& entry,std::string& error);
     bool savedCamClientsSnapshot(Json::Value& clients);
+    Json::Value hardwareCiPolicySnapshot();
+    bool saveHardwareCiPolicy(const Json::Value& entries,const Json::Value& expected,std::string& error);
     std::filesystem::path configDirectory() const { return configPath.parent_path(); }
 
     AppConfig config;
@@ -317,4 +319,7 @@ private:
     std::mutex fileMutex;
     Json::Value broadcastGraphics_ = Json::Value(Json::arrayValue);
     void loadBroadcastGraphics();
+    void loadHardwareCiPolicy();
+    Json::Value hardwareCiSaved_=Json::Value(Json::arrayValue),hardwareCiStartup_=Json::Value(Json::arrayValue);
+    bool hardwareCiLoaded_=false,hardwareCiValid_=true,hardwareCiSavedPresent_=false,hardwareCiStartupPresent_=false;
 };
