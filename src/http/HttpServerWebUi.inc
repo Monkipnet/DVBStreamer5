@@ -6236,6 +6236,9 @@ function streamTileStructureSignature(stream) {
     hardware_ci_device: stream.hardware_ci_device,
     hardware_ci_limit: stream.hardware_ci_limit,
     hardware_ci_slot: stream.hardware_ci_slot,
+    hardware_ci_assignment: stream.hardware_ci_assignment,
+    hardware_ci_priority: stream.hardware_ci_priority,
+    hardware_ci_wait_seconds: stream.hardware_ci_wait_seconds,
     ci_plus_input: stream.ci_plus_input === true,
     ci_plus_backend: stream.ci_plus_backend || '',
     activation_mode: stream.activation_mode || 'online',
@@ -9530,7 +9533,7 @@ function camClientSummary(id) {
   return `${client.name || client.id} / ${endpoint} / ${client.backend_id || 'newcamd'} / ${slots}`;
 }
 function caStreamStatusText(stream) {
-  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return 'Hardware CI ca'+stream.hardware_ci_device+' slot '+Number(stream.hardware_ci_slot||0)+' / '+(ci.status||'offline')+' / clear='+Number(ci.clear_packets||0)+' scrambled='+Number(ci.scrambled_packets||0);}
+  if(Number.isInteger(stream?.hardware_ci_device)&&stream.hardware_ci_device>=0){const ci=stream.hardware_ci||{};return 'Hardware CI ca'+Number(ci.device??stream.hardware_ci_device)+' slot '+Number(ci.slot??stream.hardware_ci_slot??0)+' / '+String(ci.cam_assignment||stream.hardware_ci_assignment||'inherit')+' / CAID '+(Array.isArray(ci.cam_information?.caids)?ci.cam_information.caids.map(x=>Number(x).toString(16).padStart(4,'0')).join(', '):'—')+' / '+(ci.status||'offline')+' / clear='+Number(ci.clear_packets||0)+' scrambled='+Number(ci.scrambled_packets||0);}
   const ca = stream?.ca || {};
   if (stream?.ci_plus_input === true) {
     return 'CI+ / VDR streamdev / external CAM';
@@ -11691,6 +11694,12 @@ function openStreamForm(stream) {
           <input id="streamHardwareCiDevice" type="number" min="0" max="255" step="1" value="${Number.isInteger(stream.hardware_ci_device)&&stream.hardware_ci_device>=0?stream.hardware_ci_device:0}">
           <label>${graphicsText('Физический CI-слот','Physical CI slot','Fizički CI utor','Physischer CI-Schacht')}</label>
           <input id="streamHardwareCiSlot" type="number" min="0" max="31" step="1" value="${Number.isInteger(stream.hardware_ci_slot)&&stream.hardware_ci_slot>=0?stream.hardware_ci_slot:0}">
+          <label>${graphicsText("Назначение CAM","CAM assignment","Dodjela CAM-a","CAM-Zuweisung")}</label>
+          <select id="streamHardwareCiAssignment">${["inherit","manual","auto"].map((x,i)=>`<option value="${x}" ${(stream.hardware_ci_assignment||"inherit")===x?"selected":""}>${[graphicsText("Как в службе","Inherit service","Naslijedi","Dienstvorgabe"),graphicsText("Ручное","Manual","Ručno","Manuell"),graphicsText("Автоматическое","Automatic","Automatski","Automatisch")][i]}</option>`).join("")}</select>
+          <label>${graphicsText("Приоритет CAM","CAM priority","Prioritet CAM-a","CAM-Priorität")}</label>
+          <select id="streamHardwareCiPriority">${[-1,0,1,2].map((x,i)=>`<option value="${x}" ${Number(stream.hardware_ci_priority??-1)===x?"selected":""}>${[graphicsText("Как в службе","Inherit service","Naslijedi","Dienstvorgabe"),graphicsText("Низкий","Low","Nizak","Niedrig"),graphicsText("Нормальный","Normal","Normalan","Normal"),graphicsText("Высокий","High","Visok","Hoch")][i]}</option>`).join("")}</select>
+          <label>${graphicsText("Ожидание CAM (−1 наследовать, 0 отключить, до 120 с)","CAM wait (−1 inherit, 0 off, up to 120 s)","Čekanje CAM-a (−1 naslijedi, 0 isključi, do 120 s)","CAM-Wartezeit (−1 Vorgabe, 0 aus, bis 120 s)")}</label>
+          <input id="streamHardwareCiWait" type="number" min="-1" max="120" step="1" value="${Number.isInteger(stream.hardware_ci_wait_seconds)?stream.hardware_ci_wait_seconds:-1}">
           <label>${graphicsText('Лимит программ CAM','CAM service limit','Ograničenje servisa CAM','CAM-Programmlimit')}</label>
           <input id="streamHardwareCiLimit" type="number" min="1" max="16" step="1" value="${Number.isInteger(stream.hardware_ci_limit)&&stream.hardware_ci_limit>=1?stream.hardware_ci_limit:1}">
           <small class="field-help">${graphicsText('Каналы одного слота должны иметь одинаковый лимит. Все слоты CA-устройства — один транспондер. Начните с 1, увеличивайте только при поддержке CAM. CI+ через VDR отдельно.','Same slot requires same limit. All slots on one CA device require same transponder. Start at 1; increase only if CAM supports it. CI+ via VDR is separate.','Isti utor zahtijeva isti limit; svi utori CA uređaja isti transponder. Počnite s 1. CI+ preko VDR odvojeno.','Je Schacht gleiches Limit, je CA-Gerät gleicher Transponder. Mit 1 beginnen. CI+ über VDR separat.')}</small>
@@ -12362,11 +12371,15 @@ function saveStream(id) {
       }
     }
   }
-  let hardwareCiDevice=-1,hardwareCiLimit=1,hardwareCiSlot=0;
+  let hardwareCiDevice=-1,hardwareCiLimit=1,hardwareCiSlot=0,hardwareCiAssignment='inherit',hardwareCiPriority=-1,hardwareCiWait=-1;
   if(selectedCaMode==='hardwareci'){
     hardwareCiDevice=Number(document.getElementById('streamHardwareCiDevice')?.value);
     hardwareCiLimit=Number(document.getElementById('streamHardwareCiLimit')?.value);
     hardwareCiSlot=Number(document.getElementById('streamHardwareCiSlot')?.value);
+    hardwareCiAssignment=document.getElementById('streamHardwareCiAssignment')?.value||'inherit';
+    hardwareCiPriority=Number(document.getElementById('streamHardwareCiPriority')?.value);
+    hardwareCiWait=Number(document.getElementById('streamHardwareCiWait')?.value);
+    if(!['inherit','manual','auto'].includes(hardwareCiAssignment)||![-1,0,1,2].includes(hardwareCiPriority)||!Number.isInteger(hardwareCiWait)||hardwareCiWait< -1||hardwareCiWait>120){uiError('Hardware CI configuration: invalid assignment, priority or wait');return;}
     if(!Number.isInteger(hardwareCiSlot)||hardwareCiSlot<0||hardwareCiSlot>31){uiError('Hardware CI slot: 0–31');return;}
     if(!Number.isInteger(hardwareCiLimit)||hardwareCiLimit<1||hardwareCiLimit>16){uiError(graphicsText('Лимит CAM: 1–16','CAM limit: 1–16','CAM limit: 1–16','CAM-Limit: 1–16'));return;}
     const sid=Number(document.getElementById('streamInputServiceId')?.value);
@@ -12508,6 +12521,9 @@ function saveStream(id) {
     hardware_ci_device: hardwareCiDevice,
     hardware_ci_limit: hardwareCiLimit,
     hardware_ci_slot: hardwareCiSlot,
+    hardware_ci_assignment: hardwareCiAssignment,
+    hardware_ci_priority: hardwareCiPriority,
+    hardware_ci_wait_seconds: hardwareCiWait,
     ca_ecm_pid: caEcmPid
   };
   const existingIndex = state.streams.findIndex(s=>s.id===id);
