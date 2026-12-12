@@ -14,7 +14,7 @@ import time
 import shutil
 
 assert os.geteuid() == 0
-assert os.environ.get("GITHUB_ACTIONS") == "true" or Path("/home/runner").is_dir()
+assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable GitHub-hosted runner required"
 bundle = Path(sys.argv[1]).resolve()
 prefix = "rc695-" + secrets.token_hex(4)
 names = [prefix + "-" + c for c in "abc"]
