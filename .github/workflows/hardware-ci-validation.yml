@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-final-validation-v696-1
+      - main
   workflow_dispatch:
 permissions:
   contents: read
@@ -240,19 +240,19 @@ jobs:
             echo "::warning::oscam-mini unavailable; portable bundle will not require it"
           fi
           bash scripts/make_portable_linux_bundle.sh "${args[@]}"
-          (cd dist && sha256sum -c DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256)
-          test -x dist/DVBStreamer5-10.8.696-linux-x86_64/bin/tsdecrypt
-          test -s dist/DVBStreamer5-10.8.696-linux-x86_64/bin/tsdecrypt.bin
+          (cd dist && sha256sum -c DVBStreamer5-10.8.697-linux-x86_64.tar.gz.sha256)
+          test -x dist/DVBStreamer5-10.8.697-linux-x86_64/bin/tsdecrypt
+          test -s dist/DVBStreamer5-10.8.697-linux-x86_64/bin/tsdecrypt.bin
       - name: Verify extracted portable RC1 and run isolated instances
         shell: bash
         run: |
           set -euo pipefail
           temp="$(mktemp -d)"
           trap 'rm -rf -- "$temp"' EXIT
-          tar -xzf dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz -C "$temp"
-          bundle="$temp/DVBStreamer5-10.8.696-linux-x86_64"
+          tar -xzf dist/DVBStreamer5-10.8.697-linux-x86_64.tar.gz -C "$temp"
+          bundle="$temp/DVBStreamer5-10.8.697-linux-x86_64"
           (cd "$bundle" && sha256sum --strict -c SHA256SUMS > /tmp/rc1-manifest.log)
-          test "$(cat "$bundle/VERSION")" = 10.8.696
+          test "$(cat "$bundle/VERSION")" = 10.8.697
           for script in run.sh install.sh legacy-install.sh uninstall.sh updater.sh; do
             test -x "$bundle/$script"
             bash -n "$bundle/$script"
@@ -272,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(ps -p 1 -o comm=)" = systemd
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.696-linux-x86_64" | tee /tmp/rc1-installation.log
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.697-linux-x86_64" | tee /tmp/rc1-installation.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -281,11 +281,11 @@ jobs:
       - name: Stage portable bundle for final gate
         uses: actions/upload-artifact@v4
         with:
-          name: integration-staging-v696-1
+          name: integration-staging-v697
           retention-days: 3
           path: |
-            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz
-            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+            dist/DVBStreamer5-10.8.697-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.697-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
 
   integration-gate:
@@ -312,18 +312,18 @@ jobs:
           } | tee integration-report.txt
       - uses: actions/download-artifact@v4
         with:
-          name: integration-staging-v696-1
+          name: integration-staging-v697
           path: dist
       - name: Verify staged artifact
         run: |
           cd dist
-          sha256sum --strict -c DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+          sha256sum --strict -c DVBStreamer5-10.8.697-linux-x86_64.tar.gz.sha256
       - name: Publish software-validated integration candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.696-linux-x86_64-integration-candidate-v696-1
+          name: DVBStreamer5-10.8.697-linux-x86_64-main-validated-v697
           path: |
-            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz
-            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+            dist/DVBStreamer5-10.8.697-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.697-linux-x86_64.tar.gz.sha256
             integration-report.txt
           if-no-files-found: error
