@@ -93,6 +93,14 @@ int main(){
     b.routeAllowed=false;check(!camCandidateEligible(b,{0x604}),"unapproved route");
     b.routeAllowed=true;b.releasing=true;check(!camCandidateEligible(b,{0x604}),"release pending");
     check(StreamCam::recommendCam(-1,"RF",42,{0x604})["candidates"].empty(),"no live candidates");
+    check(camSidInList("42,43",42)&&!camSidInList("142,420",42),"exact priority SID");
+    auto qa=std::make_shared<CamClient>(42),qb=std::make_shared<CamClient>(43),qc=std::make_shared<CamClient>(44);
+    CamAdmission waitAdmission("RF",2);
+    CamWaitEntry wa{qa,0,0},wb{qb,2,1000},wc{qc,1,2000};
+    check(camWaitBefore(wb,wa,waitAdmission,2000),"high priority first");
+    check(camWaitBefore(wa,wb,waitAdmission,20000),"aging and FIFO");
+    check(!wa.expired(29999)&&wa.expired(30000),"bounded wait");
+    check(waitAdmission.add("RF",2,44,error)&&camWaitBefore(wc,wb,waitAdmission,2000),"shared SID preferred");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
