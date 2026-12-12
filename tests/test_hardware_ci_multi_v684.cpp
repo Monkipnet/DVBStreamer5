@@ -105,6 +105,11 @@ int main(){
     auto badPmt=pmt();badPmt.back()^=1;
     check(pmtCaids(badPmt).empty(),"bad CRC cannot route");
     check(pmtCaids({}).empty(),"missing PMT cannot route");
+    CamWaitEntry custom{qa,1,100,120000};
+    check(!custom.expired(120099)&&custom.expired(120100),"per-channel wait timeout");
+    StreamCam configured(-1,-1,42,"RF",1,0,"manual",2,120);
+    auto cfg=configured.snapshot();
+    check(cfg["assignment_mode"].asString()=="manual"&&cfg["priority"].asInt()==2&&cfg["wait_seconds"].asInt()==120,"per-channel CAM policy snapshot");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
