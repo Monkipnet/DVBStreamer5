@@ -1,5 +1,6 @@
 #pragma once
 #include <jsoncpp/json/json.h>
+#include "media/HardwareCiIncidents.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -72,7 +73,18 @@ public:
         std::map<std::string,std::pair<std::uint64_t,std::uint64_t>> sums;
         for(const auto& b:buckets_){auto h=b["hour"].asUInt64();if(h+3600<=start||h>now)continue;out["buckets"].append(b);auto& sum=sums[b["slot"].asString()];sum.first+=b["observed_s"].asUInt64();sum.second+=b["ready_s"].asUInt64();}
         for(const auto& e:events_)if(e["at"].asUInt64()>=start&&e["at"].asUInt64()<=now)out["events"].append(e);
-        for(const auto& item:sums){Json::Value s(Json::objectValue);s["slot"]=item.first;s["observed_s"]=Json::UInt64(item.second.first);s["ready_s"]=Json::UInt64(item.second.second);s["readiness_percent"]=item.second.first?100.0*item.second.second/item.second.first:0.0;out["summary"].append(s);}
+        // Only fully observed ready -> not ready -> ready transitions.
+        struct Metric{bool known=false,ready=false,open=false;std::uint64_t since=0,total=0,count=0;};
+        std::map<std::string,Metric> metrics;
+        for(const auto& e:out["events"]){
+            auto& m=metrics[e["slot"].asString()];auto state=e["state"].asString();auto at=e["at"].asUInt64();
+            if(state=="unobserved"||state=="observation_started"||!e["ready"].isBool()){m.known=false;m.open=false;continue;}
+            bool ready=e["ready"].asBool();
+            if(m.known&&m.ready&&!ready){m.open=true;m.since=at;}
+            if(m.open&&ready){if(at>=m.since){m.total+=at-m.since;++m.count;}m.open=false;}
+            m.known=true;m.ready=ready;
+        }
+        for(const auto& item:sums){Json::Value s(Json::objectValue);s["slot"]=item.first;s["observed_s"]=Json::UInt64(item.second.first);s["ready_s"]=Json::UInt64(item.second.second);s["readiness_percent"]=item.second.first?100.0*item.second.second/item.second.first:0.0;const auto& m=metrics[item.first];s["completed_observed_incidents"]=Json::UInt64(m.count);s["mttr_s"]=m.count?Json::Value(double(m.total)/m.count):Json::Value(Json::nullValue);s["observed_ready_seconds_per_completed_incident"]=m.count?Json::Value(double(item.second.second)/m.count):Json::Value(Json::nullValue);out["summary"].append(s);}
         return out;
     }
     void persist(){
@@ -113,12 +125,25 @@ private:
 class CamArchiveCollector {
 public:
     using Snapshot=std::function<Json::Value()>;
-    CamArchiveCollector(const std::filesystem::path& dir,Snapshot snapshot){
+    CamArchiveCollector(const std::filesystem::path& dir,Snapshot snapshot,std::function<void(const std::string&)> alert={}){
         try{
             CamArchive::instance().initialize(dir);
-            thread_=std::thread([this,snapshot=std::move(snapshot)]{
+            thread_=std::thread([this,snapshot=std::move(snapshot),alert=std::move(alert)]{
                 std::unique_lock<std::mutex> lock(mutex_);
-                while(!stop_){lock.unlock();try{auto& a=CamArchive::instance();a.ingest(snapshot(),CamArchive::wall());a.persist();}catch(const std::exception& e){std::cerr<<"CAM archive: "<<e.what()<<std::endl;}catch(...){std::cerr<<"CAM archive failure"<<std::endl;}lock.lock();cv_.wait_for(lock,std::chrono::seconds(60),[&]{return stop_;});}
+                auto lastWrite=std::chrono::steady_clock::time_point::min();
+                const auto threshold=CamIncidents::threshold(std::getenv("DVBSTREAMER5_CAM_ALERT_SECONDS"));
+                while(!stop_){
+                    lock.unlock();
+                    try{
+                        const auto report=snapshot();const auto now=CamArchive::wall();
+                        for(const auto& message:CamIncidents::instance().observe(report,now,threshold))if(alert)alert(message);
+                        auto clock=std::chrono::steady_clock::now();
+                        if(lastWrite==std::chrono::steady_clock::time_point::min()||clock-lastWrite>=std::chrono::seconds(60)){
+                            auto& a=CamArchive::instance();a.ingest(report,now);a.persist();lastWrite=clock;
+                        }
+                    }catch(const std::exception& e){std::cerr<<"CAM archive: "<<e.what()<<std::endl;}catch(...){std::cerr<<"CAM archive failure"<<std::endl;}
+                    lock.lock();cv_.wait_for(lock,std::chrono::seconds(5),[&]{return stop_;});
+                }
             });
         }catch(const std::exception& e){std::cerr<<"CAM archive unavailable: "<<e.what()<<std::endl;}
     }
