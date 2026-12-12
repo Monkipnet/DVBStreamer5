@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-release-candidate-v695
+      - ci-cam-installation-validation-v695-1
   workflow_dispatch:
 permissions:
   contents: read
@@ -119,10 +119,21 @@ jobs:
           path: |
             /tmp/rc1-manifest.log
             /tmp/rc1-http.log
+      - name: Validate named installation lifecycle on disposable systemd runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(ps -p 1 -o comm=)" = systemd
+          sudo python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.695-linux-x86_64" | tee /tmp/rc1-installation.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc1-installation-logs
+          path: /tmp/rc1-installation.log
       - name: Upload experimental portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.695-linux-x86_64-rc1
+          name: DVBStreamer5-10.8.695-linux-x86_64-rc1-v695-1
           path: |
             dist/DVBStreamer5-10.8.695-linux-x86_64.tar.gz
             dist/DVBStreamer5-10.8.695-linux-x86_64.tar.gz.sha256
