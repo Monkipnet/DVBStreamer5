@@ -8,6 +8,9 @@ log(){ printf '%s\n' "$*"; }
 [[ $EUID == 0 ]] || fail 'Run with sudo/root'
 [[ -x "$BUNDLE/run.sh" && -f "$BUNDLE/VERSION" && -x "$BUNDLE/legacy-install.sh" ]] || fail 'Incomplete portable installer'
 command -v systemctl >/dev/null || fail 'systemd is required'
+# Verify the extracted payload before any service or installed file is changed.
+[[ -f "$BUNDLE/SHA256SUMS" ]] || fail 'Missing portable manifest'
+(cd "$BUNDLE" && sha256sum --strict -c SHA256SUMS >/dev/null) || fail 'Portable manifest verification failed'
 ACTION="${1:-}"
 NAME=''
 PORT=''
@@ -43,7 +46,7 @@ validate_port(){
   [[ "$PORT" =~ ^[0-9]{2,5}$ ]] && ((10#$PORT>=1024 && 10#$PORT<=65535)) || fail 'Invalid port (1024..65535)'
   PORT="$((10#$PORT))"
 }
-install_named(){
+install_named() (
   local dir="/opt/DVBStreamer5-$NAME" conf="/etc/dvbstreamer5/instances/$NAME"
   local state="/var/lib/dvbstreamer5/instances/$NAME" unit="dvbstreamer5@$NAME.service"
   local fresh="$1" item
@@ -74,7 +77,9 @@ PY
     else fail 'python3 required for port collision check'; fi
   else
     [[ -d "$dir" && -f "/etc/systemd/system/$unit" ]] || fail 'Existing instance not found'
+    [[ ! -L "$dir" && ! -L "/etc/systemd/system/$unit" && ! -L "$conf" && ! -L "$state" ]] || fail 'Symlinked instance paths are not supported'
     grep -Fxq "WorkingDirectory=$dir" "/etc/systemd/system/$unit" || fail 'Instance ownership check failed'
+    grep -Fxq "ExecStart=$dir/run.sh" "/etc/systemd/system/$unit" || fail 'Instance executable ownership check failed'
   fi
   mkdir -p -m 0755 "$dir" "$state" "$state/epg" "$state/archive"
   mkdir -p -m 0700 "$conf"
@@ -85,13 +90,40 @@ PY
     chmod 0600 "$conf/dvbstreamer5-config.json"
     log "Fresh isolated settings: $conf/dvbstreamer5-config.json"
   fi
-  local backup=''
+  local backup='' dirty=0
+  rollback_named(){
+    local rc=$?
+    trap - EXIT
+    if (( rc != 0 && dirty )); then
+      systemctl stop "$unit" || true
+      if [[ -n "$backup" ]]; then
+        # Keep the backup on any rollback failure; never touch other units.
+        if rm -rf -- "$dir" && mv -- "$backup/runtime" "$dir" &&
+           cp -a -- "$backup/service" "/etc/systemd/system/$unit"; then
+          systemctl daemon-reload || true
+          systemctl start "$unit" || true
+          log "Rollback restored runtime for $NAME"
+        else
+          printf 'ERROR: rollback incomplete; inspect %s\n' "$backup" >&2
+        fi
+      else
+        systemctl disable --now "$unit" || true
+        rm -f -- "/etc/systemd/system/$unit"
+        systemctl daemon-reload || true
+        rm -rf -- "$dir"
+        log "Failed fresh install: configuration and state retained for diagnosis"
+      fi
+    fi
+    exit "$rc"
+  }
+  trap rollback_named EXIT
   if [[ "$fresh" != yes ]]; then
     backup="$(mktemp -d -p /var/tmp "dvbstreamer5-$NAME-rollback.XXXXXXXX")"
     cp -a -- "$dir" "$backup/runtime"
     cp -a -- "/etc/systemd/system/$unit" "$backup/service"
     systemctl stop "$unit"
   fi
+  dirty=1
   for item in bin lib web ca-plugins etc tls run.sh updater.sh uninstall.sh VERSION PORTABILITY.txt BUNDLE-INFO.txt SHA256SUMS docs scripts oscam-mini; do
     [[ -e "$BUNDLE/$item" ]] || continue
     rm -rf -- "$dir/$item"
@@ -127,24 +159,12 @@ WantedBy=multi-user.target
 EOF_UNIT
   systemctl daemon-reload
   if ! systemctl enable --now "$unit" || ! systemctl is-active --quiet "$unit"; then
-    if [[ -n "$backup" ]]; then
-      systemctl stop "$unit" || true
-      rm -rf -- "$dir"
-      mv -- "$backup/runtime" "$dir"
-      cp -a -- "$backup/service" "/etc/systemd/system/$unit"
-      systemctl daemon-reload
-      systemctl start "$unit" || true
-    else
-      systemctl disable --now "$unit" || true
-      rm -f -- "/etc/systemd/system/$unit"
-      systemctl daemon-reload
-      rm -rf -- "$dir"
-    fi
-    fail "Instance $NAME failed to start; previous runtime restored when available"
+    fail "Instance $NAME failed to start; attempting scoped rollback"
   fi
+  dirty=0
   [[ -z "$backup" ]] || rm -rf -- "$backup"
   log "Installed $NAME at $dir; service $unit"
-}
+)
 case "$ACTION" in
   --first)
     exec /bin/bash "$BUNDLE/legacy-install.sh" ;;
