@@ -13512,6 +13512,12 @@ function hardwareCiMmiPanel(root,d){
     renderButtons();menu.replaceChildren();
     const m=snapshot?.mmi,st=m?.state||{};
     status.textContent=(m?.ready?l('MMI готов','MMI ready','MMI spreman','MMI bereit'):l('MMI недоступен или отключён','MMI unavailable or disabled','MMI nedostupan ili isključen','MMI nicht verfügbar oder deaktiviert'))+' · '+(m?.request_result||'');
+    if(Number.isInteger(snapshot?.waiting_clients)){
+      menu.append(make('p',l('Программы CAM','CAM services','CAM servisi','CAM-Programme')+': '+Number(snapshot.reserved_services||0)+' / '+Number(snapshot.service_limit||0)+' · '+l('В очереди','Waiting','Na čekanju','Wartend')+': '+snapshot.waiting_clients));
+      for(const q of (Array.isArray(snapshot.wait_queue)?snapshot.wait_queue:[])){
+        menu.append(make('p','SID '+Number(q.sid)+' · '+l('Приоритет','Priority','Prioritet','Priorität')+' '+Number(q.priority)+' → '+Number(q.effective_priority)));
+      }
+    }
     if(st.menu_pending){
       for(const field of ['title_hex','subtitle_hex'])menu.append(make('p',hardwareCiHexText(st[field])));
       (Array.isArray(st.choices_hex)?st.choices_hex:[]).forEach((value,i)=>{
