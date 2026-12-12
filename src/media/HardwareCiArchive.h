@@ -36,13 +36,13 @@ public:
         std::ifstream in(path_);Json::Value root;Json::CharReaderBuilder reader;std::string error;
         reader["rejectDupKeys"]=true;reader["failIfExtra"]=true;
         if(!in||!Json::parseFromStream(reader,in,&root,&error)||!root.isObject()||
-           root.get("version",0)!=1||!root["buckets"].isArray()||!root["events"].isArray()||
+           !root["version"].isInt()||root["version"].asInt()!=1||!root["buckets"].isArray()||!root["events"].isArray()||
            root["buckets"].size()>maxBuckets||root["events"].size()>maxEvents){error_="invalid archive";return;}
         for(const auto& b:root["buckets"]){
-            if(!b.isObject()||!b["slot"].isString()||b["slot"].asString().size()>16||!b["hour"].isUInt64()||!b["observed_s"].isUInt64()||!b["ready_s"].isUInt64()||b["ready_s"].asUInt64()>b["observed_s"].asUInt64())continue;
-            buckets_.append(b);
+            if(!b.isObject()||!b["slot"].isString()||b["slot"].asString().size()>16||!b["hour"].isUInt64()||!b["observed_s"].isUInt64()||!b["ready_s"].isUInt64()||b["ready_s"].asUInt64()>b["observed_s"].asUInt64()||b["observed_s"].asUInt64()>3600||b["hour"].asUInt64()%3600!=0)continue;
+            Json::Value clean(Json::objectValue);for(const char* k:{"slot","hour","observed_s","ready_s"})clean[k]=b[k];buckets_.append(clean);
         }
-        for(const auto& e:root["events"])if(e.isObject()&&e["slot"].isString()&&e["slot"].asString().size()<=16&&e["at"].isUInt64()&&e["state"].isString()&&e["state"].asString().size()<=32)events_.append(e);
+        for(const auto& e:root["events"])if(e.isObject()&&e["slot"].isString()&&e["slot"].asString().size()<=16&&e["at"].isUInt64()&&e["state"].isString()&&e["state"].asString().size()<=32){Json::Value clean(Json::objectValue);for(const char* k:{"slot","at","state","ready"})clean[k]=e[k];events_.append(clean);}
         prune(wall());
     }
     void ingest(const Json::Value& report,std::uint64_t now){
@@ -78,7 +78,8 @@ public:
         std::map<std::string,Metric> metrics;
         for(const auto& e:out["events"]){
             auto& m=metrics[e["slot"].asString()];auto state=e["state"].asString();auto at=e["at"].asUInt64();
-            if(state=="unobserved"||state=="observation_started"||!e["ready"].isBool()){m.known=false;m.open=false;continue;}
+            if(state=="unobserved"||!e["ready"].isBool()){m.known=false;m.open=false;continue;}
+            if(state=="observation_started"){m.known=true;m.ready=e["ready"].asBool();m.open=false;continue;}
             bool ready=e["ready"].asBool();
             if(m.known&&m.ready&&!ready){m.open=true;m.since=at;}
             if(m.open&&ready){if(at>=m.since){m.total+=at-m.since;++m.count;}m.open=false;}
