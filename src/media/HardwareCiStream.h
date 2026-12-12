@@ -154,6 +154,16 @@ public:
 private:
     bool active_=false;std::uint64_t since_=0,last_=0,total_=0,maximum_=0,completed_=0;
 };
+class CamWaitDeadline {
+public:
+    bool expired(bool waiting,std::uint64_t now,std::uint64_t timeout=15000){
+        if(!waiting){active_=false;return false;}
+        if(!active_||now<since_){active_=true;since_=now;}
+        return now-since_>=timeout;
+    }
+private:
+    bool active_=false;std::uint64_t since_=0;
+};
 struct CamClient {
     explicit CamClient(std::uint16_t id):sid(id),table(id){}
     const std::uint16_t sid;ProgramTable table;mutable std::mutex mutex;
@@ -166,6 +176,7 @@ struct CamClient {
     std::uint64_t attachedAt=0,selectionAt=0,missingSince=0;
     std::uint64_t recoveryAttempts=0, scramblingRelapses=0;
     CamOutage outage; // client mutex
+    CamWaitDeadline sharedPmtDeadline; // worker thread only
     void invalidateSelection(){
         std::lock_guard<std::mutex> l(mutex);
         outage.begin(forwarding(),ciNow());
@@ -425,6 +436,7 @@ public:
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e,const std::vector<std::uint16_t>* automaticCaids=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
+        if(c->stop||c->failed||c->detached){e="CAM consumer no longer active";return false;}
         if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
         const bool releasing=releasing_.count(c->sid)!=0;
         const bool protectedCapacity=admission_.reserve()>0&&admission_.size()>=limit_-admission_.reserve();
@@ -592,6 +604,11 @@ private:
         condition_.notify_all();
         for(auto& c:v)c->fail(why);
     }
+    bool retireIfIdle(){
+        std::lock_guard<std::mutex> l(mutex_);
+        if(!clients_.empty()||!waiting_.empty())return false;
+        shutdown_=true;allocationReady_=false;allocationCaids_.clear();auditInfo_=session::Info{};recoveryState_="closing";sampleHistoryLocked(ciNow());return true;
+    }
     static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
     void run(){
         LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);std::string e;
@@ -606,7 +623,9 @@ private:
                 have=have||valid;
                 if(!valid&&ciNow()-c->attachedAt>=15000){c->fail("PMT timeout");remove(c);}
             }
-            if(have)break;sleep();
+            if(have)break;
+            if(retireIfIdle())return;
+            sleep();
         }
         if(shutdown_)return;
         CamRecoveryBudget budget;
@@ -649,7 +668,7 @@ private:
         while(!shutdown_){
             if(!link.pump(*controller,ciNow(),e)){
                 recordFailure();mailbox_.enable(false);idle.observe(false,ciNow());
-                for(auto& c:clients())c->invalidateSelection();
+                for(auto& c:clients()){c->invalidateSelection();c->sharedPmtDeadline.expired(false,ciNow());}
                 link.close();
                 const bool allowed=budget.begin(ciNow());
                 {std::lock_guard<std::mutex> l(mutex_);recoveryCycles_=budget.cycles();}
@@ -671,6 +690,7 @@ private:
                 if(releaseNeeded(c,selected)&&cam.canChange())cam.stopProgram(c->sid);
             }
             promoteWaiting(now,cam.ready()||!count());
+            if(retireIfIdle())break;
             // Stable first live consumer is the PMT authority for each SID.
             // Other consumers may join only after their local PMT matches it.
             std::map<std::uint16_t,std::shared_ptr<CamClient>> leaders;
@@ -684,7 +704,7 @@ private:
                     c->information=camInformation(cam.info(),cam.ready(),static_cast<unsigned>(cam.programCount()),cam.contains(c->sid));
                     if(!cam.ready())c->status="discovering_cam";
                 }
-                if(!cam.ready()){c->missingSince=0;continue;}
+                if(!cam.ready()){c->missingSince=0;c->sharedPmtDeadline.expired(false,now);continue;}
                 if(pmt.empty()){
                     if(!c->missingSince)c->missingSince=now;
                     if(now-c->missingSince>=15000)c->fail("PMT timeout");
@@ -695,9 +715,11 @@ private:
                 auto canonical=selectedPrograms_.find(c->sid);
                 const bool matches=canonical!=selectedPrograms_.end()&&canonical->second==pmt&&cam.contains(c->sid);
                 if(blocked.count(c->sid)||!matches){
-                    if(leaders.at(c->sid)!=c){
-                        std::lock_guard<std::mutex> l(c->mutex);
-                        c->forward=false;c->selected.clear();c->clearRun=0;c->selectionAt=0;c->status="waiting_shared_pmt";
+                    const auto leader=leaders.find(c->sid);
+                    if(leader==leaders.end()||leader->second!=c){
+                        {std::lock_guard<std::mutex> l(c->mutex);
+                         c->forward=false;c->selected.clear();c->clearRun=0;c->selectionAt=0;c->status="waiting_shared_pmt";}
+                        if(c->sharedPmtDeadline.expired(true,now))c->fail("Shared CAM PMT mismatch timeout");
                         continue;
                     }
                     // Close all local gates before a shared PMT update.
@@ -709,6 +731,7 @@ private:
                     if(!(cam.contains(c->sid)?cam.update(pmt,e):cam.select(pmt,e))){blocked[c->sid]=true;c->fail(e);continue;}
                     selectedPrograms_[c->sid]=pmt;
                 }
+                c->sharedPmtDeadline.expired(false,now);
                 if(pmt!=selected||!matches){
                     {std::lock_guard<std::mutex> l(c->mutex);c->selected=pmt;c->sample=ScramblingSample{};
                         c->clearRun=0;c->selectionAt=now;c->forward=false;c->status="waiting_clear_ts";}
@@ -867,6 +890,7 @@ public:
         if(CentralSlotPolicy::instance().lookup(adapter_,device_,slot_,policy)){
             std::lock_guard<std::mutex> state(c_->mutex);limit_=policy.limit;
         }
+        for(auto it=registry().begin();it!=registry().end();){if(it->second.expired())it=registry().erase(it);else ++it;}
         auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
         if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_,mmiSlotConfigured(adapter_,device_,slot_));entry=worker;}
         if(!worker->attach(c_,tune_,limit_,error))return false;
@@ -875,7 +899,9 @@ public:
     void requestStop() noexcept {c_->stop=true;c_->forward=false;}
     void stop() noexcept {requestStop();if(worker_){worker_->detach(c_);worker_.reset();}}
     bool observe(const std::uint8_t* data,std::size_t size){
+        if(c_->stop||c_->failed)return false;
         std::lock_guard<std::mutex> l(c_->mutex);
+        if(c_->stop||c_->failed)return false;
         for(std::size_t i=0;i+188<=size;i+=188){
             c_->table.push(data+i);
             if(c_->selected.empty()||c_->table.pmt()!=c_->selected){c_->clearRun=0;c_->forward=false;continue;}
