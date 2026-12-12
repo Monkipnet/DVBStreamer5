@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-persistent-history-v692-1
+      - ci-cam-incidents-v692-2
   workflow_dispatch:
 permissions:
   contents: read
@@ -98,7 +98,7 @@ jobs:
       - name: Upload experimental portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.692-linux-x86_64-experimental-v692-1
+          name: DVBStreamer5-10.8.692-linux-x86_64-experimental-v692-2
           path: |
             dist/DVBStreamer5-10.8.692-linux-x86_64.tar.gz
             dist/DVBStreamer5-10.8.692-linux-x86_64.tar.gz.sha256
