@@ -4,6 +4,11 @@
 using namespace dvbstreamer5::media::hardware_ci;
 static void check(bool ok,const char* msg){if(!ok){std::cerr<<msg<<'\n';std::exit(1);}}
 int main(){
+    check(ciSlotFailure(true,true,false,false)==CiLinkFailure::SlotMissing,"physical removal");
+    check(ciSlotFailure(true,true,true,false)==CiLinkFailure::SlotNotReady,"insertion not ready");
+    check(ciSlotFailure(true,true,true,true)==CiLinkFailure::None,"module ready");
+    check(ciSlotFailure(false,true,true,true)==CiLinkFailure::DeviceIo,"ioctl failure");
+    check(ciSlotFailure(true,false,true,true)==CiLinkFailure::Unsupported,"non link slot");
     SlotInbox box;
     using R=SlotInbox::Route;
     check(box.reserve(0)&&box.reserve(1)&&!box.reserve(0)&&!box.reserve(32),"slot reservations");
