@@ -13530,8 +13530,11 @@ function hardwareCiMmiPanel(root,d){
     status.textContent=(m?.ready?l('MMI готов','MMI ready','MMI spreman','MMI bereit'):l('MMI недоступен или отключён','MMI unavailable or disabled','MMI nedostupan ili isključen','MMI nicht verfügbar oder deaktiviert'))+' · '+(m?.request_result||'');
     if(Number.isInteger(snapshot?.waiting_clients)){
       menu.append(make('p',l('Программы CAM','CAM services','CAM servisi','CAM-Programme')+': '+Number(snapshot.reserved_services||0)+' / '+Number(snapshot.service_limit||0)+' · '+l('В очереди','Waiting','Na čekanju','Wartend')+': '+snapshot.waiting_clients));
+      menu.append(make('p',l('Резерв высокого приоритета','High priority reserve','Rezerva visokog prioriteta','Reserve hoher Priorität')+': '+Number(snapshot.priority_reserve||0)+' · '+l('Автомаршрут','Auto route','Automatska ruta','Auto-Route')+': '+(snapshot.route_allowed?'✓':'—')));
+      for(const service of (Array.isArray(snapshot.services)?snapshot.services:[]))menu.append(make('p','SID '+Number(service.sid)+' · '+l('Потребители','Consumers','Korisnici','Verbraucher')+': '+Number(service.consumers)));
+      if(snapshot.last_admission_error)menu.append(make('p',String(snapshot.last_admission_error)));
       for(const q of (Array.isArray(snapshot.wait_queue)?snapshot.wait_queue:[])){
-        menu.append(make('p','SID '+Number(q.sid)+' · '+l('Приоритет','Priority','Prioritet','Priorität')+' '+Number(q.priority)+' → '+Number(q.effective_priority)));
+        menu.append(make('p','SID '+Number(q.sid)+' · '+l('Приоритет','Priority','Prioritet','Priorität')+' '+Number(q.priority)+' → '+Number(q.effective_priority)+' · '+Math.ceil(Number(q.remaining_ms||0)/1000)+' s'));
       }
     }
     if(st.menu_pending){
@@ -13550,15 +13553,26 @@ function hardwareCiMmiPanel(root,d){
   slot.onchange=()=>{snapshot=null;menu.replaceChildren();renderButtons();refresh();};
   renderButtons();refresh();
 }
+async function hardwareCiAllocationSummary(root){
+  const l=graphicsText;try{
+    const data=await fetchJson('/api/hardware-ci/allocation/status',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:'{}'},10000);
+    if(!root.isConnected)return;
+    const workers=Array.isArray(data.active_workers)?data.active_workers:[];
+    root.replaceChildren();
+    for(const w of workers){const p=document.createElement('p');p.textContent='CA '+Number(w.adapter)+':'+Number(w.device)+':'+Number(w.slot)+' · '+Number(w.reserved_services)+' / '+Number(w.service_limit)+' · '+l('Резерв','Reserve','Rezerva','Reserve')+' '+Number(w.priority_reserve)+' · '+l('Очередь','Queue','Red','Warteschlange')+' '+Number(w.waiting_clients);root.append(p);}
+    if(!workers.length)root.textContent=l('Нет активных CAM','No active CAM','Nema aktivnih CAM-ova','Keine aktiven CAMs');
+  }catch(e){if(root.isConnected)root.textContent=e.message||String(e);}
+}
 async function openHardwareCiModal(){
   const l=graphicsText,esc=escapeHtmlValue;
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
-    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2>'+
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div>'+
       '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
+    const summary=document.getElementById('hardwareCiAllocationSummary');if(summary)hardwareCiAllocationSummary(summary);
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
       const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
