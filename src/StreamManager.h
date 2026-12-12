@@ -423,6 +423,7 @@ public:
     Json::Value externalXmltvStatus() const;
     Json::Value externalXmltvChannels(const std::string& sourceId = {}) const;
     Json::Value queueMemorySnapshot() const;
+    Json::Value hardwareCiQualificationSnapshot() const;
 
 private:
     void monitorNativeStream(StreamState* state);
