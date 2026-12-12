@@ -13,7 +13,7 @@ namespace dvbstreamer5::media::hardware_ci {
 // One incident per physical slot. Only previously forwarding consumers
 // with an active recovery outage contribute; startup is not an incident.
 class CamIncidents {
-    struct Active {std::uint64_t start=0,last=0;std::set<unsigned> sids;unsigned consumers=0;bool notified=false;};
+    struct Active {std::uint64_t start=0,last=0;std::set<unsigned> sids;std::map<unsigned,unsigned> affectedCounts;unsigned consumers=0;bool notified=false;};
     struct Completed {std::string slot;Active incident;std::uint64_t end;bool recovered;};
 public:
     static CamIncidents& instance(){static CamIncidents value;return value;}
@@ -28,11 +28,11 @@ public:
         std::set<std::string> seen;
         for(const auto& s:report["slots"]){
             const auto key=std::to_string(s["adapter"].asInt())+":"+std::to_string(s["device"].asInt())+":"+std::to_string(s["slot"].asUInt());
-            seen.insert(key);std::set<unsigned> affected,forwarding;unsigned count=0;std::uint64_t age=0;
+            seen.insert(key);std::set<unsigned> affected;std::map<unsigned,unsigned> affectedCounts,forwarding;unsigned count=0;std::uint64_t age=0;
             for(const auto& c:s["consumers"]){
-                if(c["forwarding"].asBool())forwarding.insert(c["sid"].asUInt());
+                if(c["forwarding"].asBool())++forwarding[c["sid"].asUInt()];
                 if(c["recovery_outage"]["active"].asBool()){
-                    affected.insert(c["sid"].asUInt());++count;age=std::max<std::uint64_t>(age,c["recovery_outage"]["current_ms"].asUInt64()/1000);
+                    affected.insert(c["sid"].asUInt());++affectedCounts[c["sid"].asUInt()];++count;age=std::max<std::uint64_t>(age,c["recovery_outage"]["current_ms"].asUInt64()/1000);
                 }
             }
             auto it=active_.find(key);
@@ -40,14 +40,14 @@ public:
                 finish(key,it->second,it->second.last,false,messages);active_.erase(it);it=active_.end();
             }
             if(count){
-                if(it==active_.end())it=active_.emplace(key,Active{now>=age?now-age:now,now,{},0,false}).first;
-                auto& v=it->second;v.last=now;v.sids.insert(affected.begin(),affected.end());v.consumers=std::max(v.consumers,count);
+                if(it==active_.end())it=active_.emplace(key,Active{now>=age?now-age:now,now,{},{},0,false}).first;
+                auto& v=it->second;v.last=now;v.sids.insert(affected.begin(),affected.end());v.consumers=std::max(v.consumers,count);for(const auto& item:affectedCounts)v.affectedCounts[item.first]=std::max(v.affectedCounts[item.first],item.second);
                 if(!v.notified&&now>=v.start&&now-v.start>=seconds){v.notified=true;messages.push_back(message(key,v,now,"CAM incident started"));}
             }else if(it!=active_.end()){
                 const auto& v=it->second;
                 // Require all previously affected SID to be present and forwarding;
                 // an absent/stopped consumer is not proof of recovery.
-                bool recovered=s["ready"].asBool()&&std::includes(forwarding.begin(),forwarding.end(),v.sids.begin(),v.sids.end());
+                bool recovered=s["ready"].asBool()&&std::all_of(v.affectedCounts.begin(),v.affectedCounts.end(),[&](const auto& x){return forwarding[x.first]>=x.second;});
                 finish(key,v,now,recovered,messages);active_.erase(it);
             }
         }
