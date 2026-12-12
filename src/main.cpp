@@ -61,7 +61,10 @@ int main() {
     TelegramNotifier notifier(configManager);
     StreamManager streamManager(configManager, notifier);
     using namespace dvbstreamer5::media::hardware_ci;
-    CamArchiveCollector camArchive(configManager.configDirectory(),[]{return StreamCam::monitoringReport();});
+    const char* camAlertEnv=std::getenv("DVBSTREAMER5_CAM_TELEGRAM");
+    const bool camAlerts=camAlertEnv&&std::string(camAlertEnv)=="1";
+    CamArchiveCollector camArchive(configManager.configDirectory(),[]{return StreamCam::monitoringReport();},
+        [&notifier,camAlerts](const std::string& message){if(camAlerts)notifier.sendMessage(message);});
 
     boost::asio::io_context ioc;
     HttpServer server(ioc, configManager, streamManager);
