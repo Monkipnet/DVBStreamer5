@@ -1818,7 +1818,8 @@ bool StreamManager::startStream(const StreamConfig& streamConfig, std::string* e
         }
         state->hardwareCi=std::make_shared<dvbstreamer5::media::hardware_ci::StreamCam>(
             dvbParams.adapter,streamConfig.hardwareCiDevice,static_cast<std::uint16_t>(streamConfig.inputServiceId),
-            dvbstreamer5::media::network::sharedDvbTransponderKey(relay.dvbTuneConfig),static_cast<unsigned>(streamConfig.hardwareCiLimit),static_cast<unsigned>(streamConfig.hardwareCiSlot));
+            dvbstreamer5::media::network::sharedDvbTransponderKey(relay.dvbTuneConfig),static_cast<unsigned>(streamConfig.hardwareCiLimit),static_cast<unsigned>(streamConfig.hardwareCiSlot),
+            streamConfig.hardwareCiAssignment,streamConfig.hardwareCiPriority,streamConfig.hardwareCiWaitSeconds);
     }
 
     // V534: each T2-MI tile subscribes only to its outer PID. The physical
