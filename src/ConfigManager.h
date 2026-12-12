@@ -160,6 +160,9 @@ struct StreamConfig {
     std::string conditionalAccessClient;
     int hardwareCiDevice = -1; // -1 disabled, otherwise caN on the input adapter
     int hardwareCiSlot = 0; // physical slot within caN
+    std::string hardwareCiAssignment = "inherit"; // inherit, manual, auto
+    int hardwareCiPriority = -1; // inherit, 0 low, 1 normal, 2 high
+    int hardwareCiWaitSeconds = -1; // inherit, 0 off, 1..120 seconds
     int hardwareCiLimit = 1; // same value for every service on the CA device
     // -1: inherit shared CAM settings; 0: TSDecrypt auto; 1..8190: fixed PID.
     int caEcmPidOverride = -1;
