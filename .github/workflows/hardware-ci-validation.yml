@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-main-integration-v696
+      - ci-cam-final-validation-v696-1
   workflow_dispatch:
 permissions:
   contents: read
@@ -278,11 +278,52 @@ jobs:
         with:
           name: rc1-installation-logs
           path: /tmp/rc1-installation.log
-      - name: Upload experimental portable bundle
+      - name: Stage portable bundle for final gate
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.696-linux-x86_64-integration-candidate
+          name: integration-staging-v696-1
+          retention-days: 3
           path: |
             dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz
             dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  integration-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [hardware-ci, media-regression, full-build]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify integration ancestry against current main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge-base --is-ancestor FETCH_HEAD HEAD
+          {
+            echo 'Integration candidate (software validation only)'
+            printf 'Candidate: '; git rev-parse HEAD
+            printf 'Main: '; git rev-parse FETCH_HEAD
+            printf 'Behind / ahead: '; git rev-list --left-right --count FETCH_HEAD...HEAD
+            echo 'Hardware CI, media regression and full build: PASS'
+            echo 'Physical CAM / CI+ qualification: not established'
+          } | tee integration-report.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: integration-staging-v696-1
+          path: dist
+      - name: Verify staged artifact
+        run: |
+          cd dist
+          sha256sum --strict -c DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+      - name: Publish software-validated integration candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: DVBStreamer5-10.8.696-linux-x86_64-integration-candidate-v696-1
+          path: |
+            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
+            integration-report.txt
           if-no-files-found: error
