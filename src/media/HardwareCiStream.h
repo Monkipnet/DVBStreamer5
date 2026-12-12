@@ -173,6 +173,7 @@ public:
     unsigned consumers(std::uint16_t sid)const{auto it=ids_.find(sid);return it==ids_.end()?0:it->second;}
     std::size_t size()const{return ids_.size();}
     unsigned reserve()const{return reserve_;}
+    void clear(){ids_.clear();}
     const std::map<std::uint16_t,unsigned>& services()const{return ids_;}
 private:
     std::string tune_;unsigned limit_,reserve_;std::map<std::uint16_t,unsigned> ids_;
@@ -373,7 +374,14 @@ public:
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
         if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
         const bool releasing=releasing_.count(c->sid)!=0;
-        const bool waitTurn=!waiting_.empty()&&!admission_.consumers(c->sid);
+        const bool protectedCapacity=admission_.reserve()>0&&admission_.size()>=limit_-admission_.reserve();
+        // A high-priority request may use reserved capacity if no earlier
+        // live high-priority request can use it. Ordinary waiting requests
+        // must not prevent use of the capacity they cannot claim.
+        const bool waitTurn=!admission_.consumers(c->sid)&&std::any_of(waiting_.begin(),waiting_.end(),[&](const auto& item){
+            return !item.client->stop&&!item.client->failed&&!item.expired(ciNow())&&
+                (!protectedCapacity||camClientPriority(*c)<2||item.priority==2);
+        });
         if(automaticCaids){
             CamCandidate candidate;candidate.limit=limit_;candidate.used=static_cast<unsigned>(admission_.size());
             candidate.consumers=admission_.consumers(c->sid);candidate.ready=allocationReady_;
@@ -496,7 +504,7 @@ private:
         std::vector<std::shared_ptr<CamClient>> v;
         {std::lock_guard<std::mutex> l(mutex_);dead_=true;mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
-            clients_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();}
+            clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();}
         condition_.notify_all();
         for(auto& c:v)c->fail(why);
     }
