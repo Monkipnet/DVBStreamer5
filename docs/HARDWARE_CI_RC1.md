@@ -13,6 +13,11 @@ as a production replacement without hardware acceptance.
 - Saved policy must be loaded on next planned restart, without changing
   the other process.
 
+## Installation acceptance (disposable systemd runner)
+The named-instance lifecycle test verifies installation, update, port collision rejection,
+manifest rejection, runtime removal with preserved configuration, and scoped purge.
+It must run on a disposable GitHub-hosted runner, not an installed production host.
+
 ## Maintenance gates (not covered by the software smoke test)
 - Back up existing runtime and each instance's complete configuration.
 - On a disposable supported host install, update one named instance, and
