@@ -13658,12 +13658,37 @@ async function hardwareCiSlotPolicyEditor(root){
     };
   }catch(e){if(root.isConnected)root.textContent=e.message||String(e);}
 }
+async function hardwareCiCompatibilityPanel(root){
+  const l=graphicsText,make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
+  root.replaceChildren();
+  root.append(make('h3',l('Совместимость CI / CI+','CI / CI+ compatibility','Kompatibilnost CI / CI+','CI / CI+ Kompatibilität')));
+  root.append(make('p',l('CI+ не реализован. Отчёт пассивный: объявленные ресурсы не подтверждают аутентификацию или защищённый маршрут TS.','CI+ is not implemented. Passive report: announced resources do not verify authentication or a protected TS path.','CI+ nije implementiran. Pasivno izvješće ne potvrđuje autentikaciju ni zaštićeni TS put.','CI+ ist nicht implementiert. Passiver Bericht bestätigt weder Authentifizierung noch geschützten TS-Pfad.')));
+  const content=make('div'),refresh=make('button',l('Обновить отчёт','Refresh report','Osvježi izvješće','Bericht aktualisieren')),download=make('button',l('Экспорт JSON','Export JSON','Izvoz JSON','JSON exportieren'));
+  refresh.type=download.type='button';download.disabled=true;root.append(refresh,download,content);let report=null;
+  const hex=id=>'0x'+Number(id).toString(16).padStart(8,'0').toUpperCase();
+  download.onclick=()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=make('a');a.href=url;a.download='hardware-ci-compatibility.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  async function load(){
+    refresh.disabled=true;download.disabled=true;try{
+      const data=await fetchJson('/api/hardware-ci/compatibility',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:'{}'},10000);
+      if(!root.isConnected)return;report=data;content.replaceChildren();download.disabled=false;
+      for(const d of data.devices||[])content.append(make('p',String(d.path)+' · '+String(d.diagnostics?.driver||'—')+' · '+String(d.diagnostics?.kernel_release||'—')));
+      for(const s of data.active_slot_profiles||[]){
+        const section=make('div');section.className='edit-section';content.append(section);
+        section.append(make('strong','CA '+s.adapter+':'+s.device+':'+s.slot+' · '+s.assessment));
+        section.append(make('p',l('Ресурсы CAM','CAM resources','CAM resursi','CAM-Ressourcen')+': '+(s.module_resources||[]).map(hex).join(', ')));
+        section.append(make('p',l('Ресурсы хоста','Host resources','Resursi hosta','Host-Ressourcen')+': '+(s.host_resources||[]).map(hex).join(', ')));
+        section.append(make('p',l('Нереализованные ресурсы','Unimplemented resources','Neimplementirani resursi','Nicht implementierte Ressourcen')+': '+(s.unimplemented_module_resources||[]).map(hex).join(', ')));
+      }
+    }catch(e){if(root.isConnected){report=null;content.textContent=e.message||String(e);}}finally{refresh.disabled=false;}
+  }
+  refresh.onclick=load;await load();
+}
 async function openHardwareCiModal(){
   const l=graphicsText,esc=escapeHtmlValue;
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
-    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div><div class="edit-section" id="hardwareCiArchive"></div>'+
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div><div class="edit-section" id="hardwareCiArchive"></div><div class="edit-section" id="hardwareCiCompatibility"></div>'+
       '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
@@ -13671,6 +13696,7 @@ async function openHardwareCiModal(){
     const policy=document.getElementById('hardwareCiSlotPolicy');if(policy)hardwareCiSlotPolicyEditor(policy);
     const monitoring=document.getElementById('hardwareCiMonitoring');if(monitoring)hardwareCiMonitoring(monitoring);
     const archive=document.getElementById('hardwareCiArchive');if(archive)hardwareCiArchivePanel(archive);
+    const compatibility=document.getElementById('hardwareCiCompatibility');if(compatibility)hardwareCiCompatibilityPanel(compatibility);
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
       const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
