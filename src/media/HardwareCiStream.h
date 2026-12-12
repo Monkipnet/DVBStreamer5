@@ -177,6 +177,36 @@ inline bool mmiSlotConfigured(int adapter,int device,unsigned slot){
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_MMI_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
 }
+// Advisory routing only. A matching CAID is not proof of entitlement or TS routing.
+struct CamCandidate {
+    int adapter=0,device=0;unsigned slot=0,limit=0,used=0,consumers=0;
+    bool ready=false,routeAllowed=false,sameTune=false,releasing=false;
+    std::vector<std::uint16_t> caids;
+};
+inline bool camCandidateEligible(const CamCandidate& c,const std::vector<std::uint16_t>& required){
+    if(!c.ready||!c.routeAllowed||!c.sameTune||c.releasing||!c.limit||
+       c.used>c.limit||c.consumers>=32||(!c.consumers&&c.used>=c.limit)||required.empty())return false;
+    return std::any_of(required.begin(),required.end(),[&](auto id){
+        return std::find(c.caids.begin(),c.caids.end(),id)!=c.caids.end();
+    });
+}
+inline std::vector<CamCandidate> rankCamCandidates(std::vector<CamCandidate> candidates,const std::vector<std::uint16_t>& required){
+    candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& c){
+        return !camCandidateEligible(c,required);
+    }),candidates.end());
+    std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
+        if(bool(a.consumers)!=bool(b.consumers))return bool(a.consumers);
+        // Prefer lower relative occupancy; ties have deterministic physical ordering.
+        const auto lhs=a.used*b.limit,rhs=b.used*a.limit;
+        if(lhs!=rhs)return lhs<rhs;
+        return std::tie(a.adapter,a.device,a.slot)<std::tie(b.adapter,b.device,b.slot);
+    });
+    return candidates;
+}
+inline bool camRouteAllowed(int adapter,int device,unsigned slot){
+    static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_ROUTING_SLOTS");return p?std::string(p):std::string();}();
+    return mmiSlotAllowed(configured,adapter,device,slot);
+}
 struct MmiCommand {
     ServiceController::MmiAction action=ServiceController::MmiAction::Enter;
     unsigned choice=0;Bytes answer;
@@ -278,6 +308,13 @@ public:
         {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;}v["mmi"]=mailbox_.status();
         return v;
     }
+    CamCandidate candidate(const std::string& tune,std::uint16_t sid)const{
+        std::lock_guard<std::mutex> l(mutex_);
+        CamCandidate c;c.adapter=adapter_;c.device=device_;c.slot=slot_;c.limit=limit_;
+        c.used=static_cast<unsigned>(admission_.size());c.consumers=admission_.consumers(sid);
+        c.ready=allocationReady_&&!dead_&&!shutdown_;c.routeAllowed=camRouteAllowed(adapter_,device_,slot_);
+        c.sameTune=tune==tune_;c.releasing=releasing_.count(sid)!=0;c.caids=allocationCaids_;return c;
+    }
     unsigned limit()const{return limit_;}
     bool mmiEnabled()const{return mmiEnabled_;}
     bool submitMmi(MmiCommand cmd,std::uint64_t* accepted=nullptr){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd),accepted);}
@@ -289,6 +326,7 @@ private:
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::map<std::uint16_t,bool> releasing_; // protected by mutex_
     std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
+    bool allocationReady_=false;std::vector<std::uint16_t> allocationCaids_; // mutex_
     std::atomic<bool> shutdown_{false},dead_{false};std::thread thread_;
     std::vector<std::shared_ptr<CamClient>> clients()const{
         std::lock_guard<std::mutex> l(mutex_);std::vector<std::shared_ptr<CamClient>> v;
@@ -342,7 +380,7 @@ private:
         auto reconnect=[&](){
             mailbox_.enable(false);
             link.close();selectedPrograms_.clear();
-            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();}
+            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();}
             const auto until=ciNow()+15000;
             while(!shutdown_&&ciNow()<until){
                 bool wanted=false;
@@ -369,6 +407,7 @@ private:
                 continue;
             }
             auto& cam=*controller;
+            {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;}
             const auto now=ciNow();
             auto list=clients();
             // Releases have priority over additions/updates. No service is
@@ -463,6 +502,22 @@ class StreamCam {
 public:
     StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1,unsigned slot=0):
         adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),slot_(slot),c_(std::make_shared<CamClient>(sid)){}
+    // Never open a device, reserve capacity or move an existing stream.
+    static Json::Value recommendCam(int adapter,const std::string& tune,std::uint16_t sid,const std::vector<std::uint16_t>& caids){
+        std::vector<std::shared_ptr<CamDeviceWorker>> workers;
+        {std::lock_guard<std::mutex> l(registryMutex());for(const auto& item:registry())
+            if(std::get<0>(item.first)==adapter)if(auto worker=item.second.lock())workers.push_back(std::move(worker));}
+        std::vector<CamCandidate> candidates;
+        for(const auto& worker:workers)candidates.push_back(worker->candidate(tune,sid));
+        Json::Value result(Json::objectValue);result["advisory_only"]=true;result["candidates"]=Json::Value(Json::arrayValue);
+        for(const auto& c:rankCamCandidates(std::move(candidates),caids)){
+            Json::Value v(Json::objectValue);v["adapter"]=c.adapter;v["device"]=c.device;v["slot"]=c.slot;
+            v["reserved_services"]=c.used;v["service_limit"]=c.limit;v["sid_consumers"]=c.consumers;
+            v["free_services"]=c.limit-c.used;result["candidates"].append(v);
+        }
+        result["status"]=result["candidates"].empty()?"no_eligible_cam":"recommendation_available";
+        return result;
+    }
     static Json::Value remoteMmiStatus(int adapter,int device,unsigned slot){
         std::shared_ptr<CamDeviceWorker> worker;
         {std::lock_guard<std::mutex> l(registryMutex());
