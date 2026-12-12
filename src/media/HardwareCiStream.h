@@ -129,6 +129,29 @@ inline Json::Value camInformation(const session::Info& info,bool ready,unsigned 
     }
     return v;
 }
+inline std::uint64_t ciNow(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+// Measures a detected interruption, not the physical unplug timestamp.
+// A second failure during recovery must not restart the outage clock.
+class CamOutage {
+public:
+    void begin(bool wasForwarding,std::uint64_t now){
+        if(wasForwarding&&!active_){active_=true;since_=now;}
+    }
+    void restored(std::uint64_t now){
+        if(!active_)return;
+        last_=current(now);total_+=last_;maximum_=std::max(maximum_,last_);
+        ++completed_;active_=false;
+    }
+    bool active()const{return active_;}
+    std::uint64_t current(std::uint64_t now)const{return active_&&now>=since_?now-since_:0;}
+    Json::Value snapshot(std::uint64_t now)const{
+        Json::Value v(Json::objectValue);v["active"]=active_;v["current_ms"]=Json::UInt64(current(now));
+        v["last_ms"]=Json::UInt64(last_);v["completed_total_ms"]=Json::UInt64(total_);
+        v["max_ms"]=Json::UInt64(maximum_);v["completed_count"]=Json::UInt64(completed_);return v;
+    }
+private:
+    bool active_=false;std::uint64_t since_=0,last_=0,total_=0,maximum_=0,completed_=0;
+};
 struct CamClient {
     explicit CamClient(std::uint16_t id):sid(id),table(id){}
     const std::uint16_t sid;ProgramTable table;mutable std::mutex mutex;
@@ -140,8 +163,10 @@ struct CamClient {
     std::function<void(const std::string&)> onFailure;
     std::uint64_t attachedAt=0,selectionAt=0,missingSince=0;
     std::uint64_t recoveryAttempts=0, scramblingRelapses=0;
+    CamOutage outage; // client mutex
     void invalidateSelection(){
         std::lock_guard<std::mutex> l(mutex);
+        outage.begin(forwarding(),ciNow());
         forward=false;selected.clear();sample=ScramblingSample{};clearRun=0;selectionAt=0;
         table=ProgramTable(sid);missingSince=0;
         information=camInformation(session::Info{},false,0,false);
@@ -155,7 +180,6 @@ struct CamClient {
         if(!stop&&onFailure)try{onFailure(why);}catch(...){}
     }
 };
-inline std::uint64_t ciNow(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 // Admission is deterministic and independent of hardware. A CA node is bound
 // to one canonical frontend/transponder and one configured capacity.
 class CamAdmission {
@@ -450,7 +474,7 @@ public:
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
         {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["priority_reserve"]=admission_.reserve();v["route_allowed"]=camRouteAllowed(adapter_,device_,slot_);v["ready"]=allocationReady_&&!dead_&&!shutdown_;
-         v["last_admission_error"]=lastAdmissionError_;v["recovery_state"]=recoveryState_;v["last_link_failure"]=lastLinkFailure_;v["last_link_error"]=lastLinkError_;v["recovery_cycles"]=recoveryCycles_;v["reconnect_attempts"]=Json::UInt64(reconnectAttempts_);v["services"]=Json::Value(Json::arrayValue);
+         v["last_admission_error"]=lastAdmissionError_;v["recovery_state"]=recoveryState_;v["last_link_failure"]=lastLinkFailure_;v["last_link_error"]=lastLinkError_;v["recovery_cycles"]=recoveryCycles_;v["reconnect_attempts"]=Json::UInt64(reconnectAttempts_);v["link_outage"]=linkOutage_.snapshot(ciNow());v["services"]=Json::Value(Json::arrayValue);
          for(const auto& item:admission_.services()){Json::Value service(Json::objectValue);service["sid"]=item.first;service["consumers"]=item.second;v["services"].append(service);}
          v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
@@ -472,6 +496,7 @@ private:
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::string lastAdmissionError_; // mutex_
+    CamOutage linkOutage_; // mutex_; controller readiness, not media continuity
     std::string recoveryState_="waiting_pmt",lastLinkFailure_="none",lastLinkError_; // mutex_
     unsigned recoveryCycles_=0;std::uint64_t reconnectAttempts_=0; // mutex_
     std::vector<CamWaitEntry> waiting_; // mutex_
@@ -558,6 +583,7 @@ private:
         CamRecoveryBudget budget;
         auto recordFailure=[&](){
             std::lock_guard<std::mutex> l(mutex_);
+            linkOutage_.begin(allocationReady_,ciNow());
             allocationReady_=false;allocationCaids_.clear();recoveryState_="recovering";
             lastLinkFailure_=ciLinkFailureName(link.failure());lastLinkError_=e;
         };
@@ -603,6 +629,7 @@ private:
             auto& cam=*controller;
             const auto now=ciNow();budget.observe(cam.ready(),now);
             {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;
+             if(cam.ready())linkOutage_.restored(now);
              recoveryState_=cam.ready()?"ready":"discovering";recoveryCycles_=budget.cycles();}
             auto list=clients();
             // Releases have priority over additions/updates. No service is
@@ -627,6 +654,7 @@ private:
                     c->information=camInformation(cam.info(),cam.ready(),static_cast<unsigned>(cam.programCount()),cam.contains(c->sid));
                     if(!cam.ready())c->status="discovering_cam";
                 }
+                if(!cam.ready()){c->missingSince=0;continue;}
                 if(pmt.empty()){
                     if(!c->missingSince)c->missingSince=now;
                     if(now-c->missingSince>=15000)c->fail("PMT timeout");
@@ -658,7 +686,7 @@ private:
                 }
                 if(at&&!c->forward&&clear>=20&&!c->stop){
                     std::lock_guard<std::mutex> l(c->mutex);
-                    if(c->table.pmt()==c->selected&&c->clearRun>=20&&!c->stop){c->forward=true;c->status="clear_ts_observed";}
+                    if(c->table.pmt()==c->selected&&c->clearRun>=20&&!c->stop&&!c->failed){c->forward=true;c->outage.restored(now);c->status="clear_ts_observed";}
                 }
                 if(at&&!c->forward&&now-at>=20000)c->fail("No clear selected TS payload after CAM request");
             }
@@ -820,6 +848,7 @@ public:
         std::lock_guard<std::mutex> l(c_->mutex);
         Json::Value v(Json::objectValue);v["status"]=c_->status;v["error"]=c_->error;
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
+        v["recovery_outage"]=c_->outage.snapshot(ciNow());
         v["recovery_attempts"]=Json::UInt64(c_->recoveryAttempts);v["scrambling_relapses"]=Json::UInt64(c_->scramblingRelapses);
         v["adapter"]=adapter_;v["device"]=device_;v["sid"]=c_->sid;
         v["cam_information"]=c_->information;v["cam_assignment"]=assignment_;v["assignment_mode"]=assignmentMode_;v["priority"]=c_->priority;v["wait_seconds"]=c_->waitSeconds;
