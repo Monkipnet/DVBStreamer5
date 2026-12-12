@@ -4374,6 +4374,33 @@ Json::Value StreamManager::epgSnapshot(const std::string& id) const {
     return root;
 }
 
+Json::Value StreamManager::hardwareCiQualificationSnapshot() const {
+    // Snapshot ownership and atomic counters under manager lock; CAM client
+    // mutex is taken only after manager lock is released.
+    struct Entry {Json::Value row;std::shared_ptr<dvbstreamer5::media::hardware_ci::StreamCam> cam;};
+    std::vector<Entry> rows;
+    {
+        std::lock_guard<std::mutex> lock(managerMutex);
+        for(const auto& item:streams){
+            const auto& s=item.second;if(!s||!s->hardwareCi||!s->active||s->monitorStop)continue;
+            Json::Value r(Json::objectValue);r["stream_id"]=item.first;
+            r["generation"]=std::to_string(s->startedAt.time_since_epoch().count());
+            r["input_bps"]=Json::UInt64(s->inputBitrate.load());r["output_payload_bps"]=Json::UInt64(s->outputPayloadBitrate.load());
+            r["reported_transport_bps"]=Json::UInt64(s->outputBitrate.load());
+            r["input_cc_errors"]=Json::UInt64(s->inputCcErrors.load());
+            r["output_payload_packets"]=Json::UInt64(s->outputTsPayloadPackets.load());
+            r["output_scrambled_packets"]=Json::UInt64(s->outputTsScrambledPackets.load());
+            rows.push_back({std::move(r),s->hardwareCi});
+            if(rows.size()>=33)break;
+        }
+    }
+    Json::Value result(Json::arrayValue);
+    for(auto& e:rows){const auto ci=e.cam->snapshot();
+        for(const char* key:{"adapter","device","slot","sid","forwarding","status","recovery_attempts","scrambling_relapses","recovery_outage"})
+            e.row[key]=ci[key];
+        result.append(e.row);
+    }return result;
+}
 Json::Value StreamManager::queueMemorySnapshot() const {
     Json::Value root;
     root["engine"] = "native";
