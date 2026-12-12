@@ -1,4 +1,4 @@
-# Experimental hardware CI operations (V10.8.694)
+# Experimental hardware CI operations (V10.8.695 RC1)
 
 ## Scope
 Linux DVB CA_CI_LINK and ordinary EN50221 sessions only. CI+ authentication and protected content transport are not implemented. A discovered device, a matching CAID or an administrator-approved routing entry is not proof of hardware interoperability. Use authorized modules and subscriptions. No CA_RESET is issued by the worker.
