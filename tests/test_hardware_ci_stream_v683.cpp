@@ -18,6 +18,18 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamIncidents incidents;
+    Json::Value monitor(Json::objectValue),cam(Json::objectValue),consumer(Json::objectValue);
+    cam["adapter"]=4;cam["device"]=0;cam["slot"]=0;cam["ready"]=false;
+    consumer["sid"]=42;consumer["forwarding"]=false;consumer["recovery_outage"]["active"]=true;consumer["recovery_outage"]["current_ms"]=0;
+    cam["consumers"].append(consumer);consumer["sid"]=43;cam["consumers"].append(consumer);monitor["slots"].append(cam);
+    check(incidents.observe(monitor,100,10).empty(),"threshold suppresses initial alarm");
+    check(incidents.observe(monitor,105,10).empty(),"threshold not reached");
+    check(incidents.observe(monitor,110,10).size()==1,"one alert per slot");
+    check(incidents.observe(monitor,115,10).empty(),"deduplicated");
+    for(auto& c:monitor["slots"][0]["consumers"]){c["forwarding"]=true;c["recovery_outage"]["active"]=false;}
+    monitor["slots"][0]["ready"]=true;
+    check(incidents.observe(monitor,120,10).size()==1&&incidents.report()["completed"][0]["sids"].size()==2,"group recovery");
     CamArchive archive;
     Json::Value observation(Json::objectValue),slot(Json::objectValue);
     slot["adapter"]=4;slot["device"]=0;slot["slot"]=0;slot["ready"]=true;slot["state"]="ready";
@@ -30,6 +42,12 @@ int main(){
     archived=archive.report(24,3770);check(archived["summary"][0]["ready_s"].asUInt64()==120&&archived["summary"][0]["observed_s"].asUInt64()==180,"sampled readiness");
     archive.ingest(observation,4000);check(archive.report(24,4000)["summary"][0]["observed_s"].asUInt64()==180,"unobserved gaps excluded");
     check(CamArchive::retention("7")==7&&CamArchive::retention("99")==30,"bounded retention");
+    char tempDir[]="/tmp/dvb-ci-archive-XXXXXX";check(::mkdtemp(tempDir)!=nullptr,"temporary archive directory");
+    const auto now=CamArchive::wall();
+    CamArchive disk;disk.initialize(tempDir);disk.ingest(observation,now-60);disk.ingest(observation,now);disk.persist();
+    CamArchive restored;restored.initialize(tempDir);
+    check(restored.report(24,now)["summary"][0]["observed_s"].asUInt64()==60,"archive reload retains observed time");
+    std::filesystem::remove_all(tempDir);
     CamHistory history;
     history.observe(1000,true,1,2,0,"ready","none");
     history.observe(6000,false,1,2,1,"recovering","module_missing");
