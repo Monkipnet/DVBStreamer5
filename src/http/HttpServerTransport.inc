@@ -1,4 +1,5 @@
 #include "media/HardwareCiStream.h"
+#include "media/HardwareCiArchive.h"
 #include <cctype>
 #include <cstdlib>
 #include <sys/sendfile.h>
@@ -1998,6 +1999,17 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                         res.result(http::status::bad_request);reply["error"]=error;
                     }else reply=configManager.hardwareCiPolicySnapshot();
                 }else{res.result(http::status::bad_request);reply["error"]="Unknown action";}
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/history") {
+                res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);Json::CharReaderBuilder reader;std::string error;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
+                }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||!input.isObject()||!input["hours"].isUInt()||
+                    (input["hours"].asUInt()!=24&&input["hours"].asUInt()!=168&&input["hours"].asUInt()!=720)){
+                    res.result(http::status::bad_request);reply["error"]="Select 24, 168 or 720 hours";
+                }else{using dvbstreamer5::media::hardware_ci::CamArchive;reply=CamArchive::instance().report(input["hours"].asUInt(),CamArchive::wall());}
                 Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/monitoring") {
                 res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
