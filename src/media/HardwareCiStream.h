@@ -1,6 +1,7 @@
 #pragma once
 #include "media/HardwareCiLinuxLink.h"
 #include "media/HardwareCiSlotPolicy.h"
+#include "media/HardwareCiHistory.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -479,6 +480,21 @@ public:
          v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
     }
+    Json::Value monitoringStatus()const{
+        std::lock_guard<std::mutex> l(mutex_);
+        Json::Value v(Json::objectValue);v["adapter"]=adapter_;v["device"]=device_;v["slot"]=slot_;
+        v["state"]=recoveryState_;v["ready"]=allocationReady_&&!dead_&&!shutdown_;
+        v["used"]=static_cast<unsigned>(admission_.size());v["limit"]=limit_;v["reserve"]=admission_.reserve();
+        v["waiting"]=static_cast<unsigned>(waiting_.size());v["history"]=history_.snapshot();
+        v["link_outage"]=linkOutage_.snapshot(ciNow());v["consumers"]=Json::Value(Json::arrayValue);
+        for(const auto& item:clients_){
+            const auto& c=item.second;std::lock_guard<std::mutex> state(c->mutex);
+            Json::Value row(Json::objectValue);row["sid"]=c->sid;row["status"]=c->status;row["forwarding"]=c->forwarding();
+            row["clear_packets"]=Json::UInt64(c->sample.clear);row["scrambled_packets"]=Json::UInt64(c->sample.scrambled);
+            row["recovery_outage"]=c->outage.snapshot(ciNow());v["consumers"].append(row);
+        }
+        return v;
+    }
     CamCandidate candidate(const std::string& tune,std::uint16_t sid)const{
         std::lock_guard<std::mutex> l(mutex_);
         CamCandidate c;c.adapter=adapter_;c.device=device_;c.slot=slot_;c.limit=limit_;
@@ -496,6 +512,8 @@ private:
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::string lastAdmissionError_; // mutex_
+    CamHistory history_; // mutex_
+    void sampleHistoryLocked(std::uint64_t now){history_.observe(now,allocationReady_&&!dead_&&!shutdown_,static_cast<unsigned>(admission_.size()),limit_,static_cast<unsigned>(waiting_.size()),recoveryState_,lastLinkFailure_);}
     CamOutage linkOutage_; // mutex_; controller readiness, not media continuity
     std::string recoveryState_="waiting_pmt",lastLinkFailure_="none",lastLinkError_; // mutex_
     unsigned recoveryCycles_=0;std::uint64_t reconnectAttempts_=0; // mutex_
@@ -560,7 +578,7 @@ private:
         std::vector<std::shared_ptr<CamClient>> v;
         {std::lock_guard<std::mutex> l(mutex_);dead_=true;recoveryState_="failed";mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
-            clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();}
+            clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();sampleHistoryLocked(ciNow());}
         condition_.notify_all();
         for(auto& c:v)c->fail(why);
     }
@@ -569,6 +587,7 @@ private:
         LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);std::string e;
         // Wait for a valid PMT before opening the shared physical device.
         while(!shutdown_){
+            {std::lock_guard<std::mutex> l(mutex_);sampleHistoryLocked(ciNow());}
             promoteWaiting(ciNow());
             bool have=false;
             for(auto& c:clients()){
@@ -585,16 +604,17 @@ private:
             std::lock_guard<std::mutex> l(mutex_);
             linkOutage_.begin(allocationReady_,ciNow());
             allocationReady_=false;allocationCaids_.clear();recoveryState_="recovering";
-            lastLinkFailure_=ciLinkFailureName(link.failure());lastLinkError_=e;
+            lastLinkFailure_=ciLinkFailureName(link.failure());lastLinkError_=e;sampleHistoryLocked(ciNow());
         };
         auto reconnect=[&](bool recovery){
             mailbox_.enable(false);
             link.close();selectedPrograms_.clear();
-            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();recoveryState_=recovery?"recovering":"connecting";}
+            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();recoveryState_=recovery?"recovering":"connecting";sampleHistoryLocked(ciNow());}
             const auto until=ciNow()+(recovery?60000:15000);
             auto housekeeping=[&](){
                 for(auto& c:clients())if(c->stop||c->failed)remove(c);
                 promoteWaiting(ciNow(),!count());
+                {std::lock_guard<std::mutex> l(mutex_);sampleHistoryLocked(ciNow());}
                 return count()!=0;
             };
             for(unsigned attempt=0;attempt<32&&!shutdown_&&ciNow()<until;++attempt){
@@ -602,7 +622,7 @@ private:
                 {std::lock_guard<std::mutex> l(mutex_);++reconnectAttempts_;}
                 controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);
                 if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow())){
-                    std::lock_guard<std::mutex> l(mutex_);recoveryState_="discovering";return true;
+                    std::lock_guard<std::mutex> l(mutex_);recoveryState_="discovering";sampleHistoryLocked(ciNow());return true;
                 }
                 recordFailure();link.close();
                 if(link.failure()==CiLinkFailure::Unsupported)return false;
@@ -630,7 +650,7 @@ private:
             const auto now=ciNow();budget.observe(cam.ready(),now);
             {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;
              if(cam.ready())linkOutage_.restored(now);
-             recoveryState_=cam.ready()?"ready":"discovering";recoveryCycles_=budget.cycles();}
+             recoveryState_=cam.ready()?"ready":"discovering";recoveryCycles_=budget.cycles();sampleHistoryLocked(now);}
             auto list=clients();
             // Releases have priority over additions/updates. No service is
             // removed from admission until its CA_PMT release is acknowledged.
@@ -745,6 +765,14 @@ public:
         }
         result["status"]=result["candidates"].empty()?"no_eligible_cam":"recommendation_available";
         return result;
+    }
+    static Json::Value monitoringReport(){
+        std::vector<std::shared_ptr<CamDeviceWorker>> workers;
+        {std::lock_guard<std::mutex> l(registryMutex());for(const auto& item:registry())if(auto w=item.second.lock())workers.push_back(std::move(w));}
+        Json::Value v(Json::objectValue);v["schema_version"]=1;v["history_scope"]="current_worker_memory";
+        v["slots"]=Json::Value(Json::arrayValue);
+        for(const auto& w:workers)v["slots"].append(w->monitoringStatus());
+        return v;
     }
     static Json::Value allocationStatus(){
         std::vector<std::pair<std::tuple<int,int,unsigned>,std::shared_ptr<CamDeviceWorker>>> workers;
