@@ -34,7 +34,14 @@ int main(){
     check(box.route({1},2)==R::Invalid,"short device record");
     check(box.route({1,1,0x83},2)==R::Overflow&&box.failed(1),"malformed active slot frame");
     box.release(1,false);check(!box.reserve(1),"quarantine second slot");
+    // A delayed record from the removed CAM cannot be dispatched on the old
+    // device generation, even after a different slot has released cleanly.
+    check(box.route(ra,2)==R::Inactive&&box.take(0).empty(),"quarantined slot drops delayed replies");
+    check(!box.reserve(0),"no reuse of quarantined session");
+    SlotInbox independent;check(independent.reserve(0),"different physical node unaffected");
+    check(independent.route(ra,1)==R::Queued&&independent.take(0)==ra,"independent device remains active");
     SlotInbox fresh;check(fresh.reserve(0)&&fresh.reserve(1),"new device generation clears quarantine");
+    check(fresh.take(0).empty()&&fresh.take(1).empty(),"no retained frames across device generations");
     LinuxCiLink link;std::string error;
     check(!link.open(-1,-1,error,32),"invalid slot rejected");
     std::cout<<"Hardware CI multi-slot PASS\n";
