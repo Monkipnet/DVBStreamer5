@@ -382,6 +382,7 @@ private:
             // Stable first live consumer is the PMT authority for each SID.
             // Other consumers may join only after their local PMT matches it.
             std::map<std::uint16_t,std::shared_ptr<CamClient>> leaders;
+            std::map<std::uint16_t,bool> blocked;
             for(auto& c:list)if(!c->detached&&!c->stop&&!c->failed)leaders.emplace(c->sid,c);
             for(auto& c:list){
                 if(c->detached||c->stop||c->failed)continue;
@@ -400,19 +401,19 @@ private:
                 if(!cam.ready())continue;
                 auto canonical=selectedPrograms_.find(c->sid);
                 const bool matches=canonical!=selectedPrograms_.end()&&canonical->second==pmt&&cam.contains(c->sid);
-                if(!matches){
+                if(blocked.count(c->sid)||!matches){
                     if(leaders.at(c->sid)!=c){
                         std::lock_guard<std::mutex> l(c->mutex);
                         c->forward=false;c->selected.clear();c->clearRun=0;c->selectionAt=0;c->status="waiting_shared_pmt";
                         continue;
                     }
-                    if(!cam.canChange())continue;
                     // Close all local gates before a shared PMT update.
                     for(auto& peer:list)if(peer->sid==c->sid){
                         std::lock_guard<std::mutex> l(peer->mutex);
                         peer->forward=false;peer->selected.clear();peer->clearRun=0;peer->selectionAt=0;
                     }
-                    if(!(cam.contains(c->sid)?cam.update(pmt,e):cam.select(pmt,e))){c->fail(e);continue;}
+                    if(!cam.canChange()){blocked[c->sid]=true;continue;}
+                    if(!(cam.contains(c->sid)?cam.update(pmt,e):cam.select(pmt,e))){blocked[c->sid]=true;c->fail(e);continue;}
                     selectedPrograms_[c->sid]=pmt;
                 }
                 if(pmt!=selected||!matches){
