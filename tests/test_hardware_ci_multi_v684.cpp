@@ -82,6 +82,17 @@ int main(){
     check(!admission.add("adapter0:frontend0|RF",2,44,error),"reservation capacity");
     admission.remove(42);check(admission.consumers(42)==1&&!admission.add("adapter0:frontend0|RF",2,44,error),"remaining owner retains reservation");
     admission.remove(42);check(admission.add("adapter0:frontend0|RF",2,44,error),"reuse reservation after last consumer");
+    CamCandidate a;a.adapter=4;a.device=0;a.slot=0;a.limit=2;a.used=2;a.consumers=1;
+    a.ready=a.routeAllowed=a.sameTune=true;a.caids={0x604};
+    CamCandidate b=a;b.slot=1;b.used=0;b.consumers=0;
+    CamCandidate bad=a;bad.slot=2;bad.sameTune=false;
+    auto ranked=rankCamCandidates({b,bad,a},{0x604});
+    check(ranked.size()==2&&ranked[0].slot==0,"reuse SID before empty CAM");
+    a.consumers=0;check(!camCandidateEligible(a,{0x604}),"full CAM rejected for new SID");
+    check(!camCandidateEligible(b,{0x500})&&!camCandidateEligible(b,{}),"incompatible or unknown CAID");
+    b.routeAllowed=false;check(!camCandidateEligible(b,{0x604}),"unapproved route");
+    b.routeAllowed=true;b.releasing=true;check(!camCandidateEligible(b,{0x604}),"release pending");
+    check(StreamCam::recommendCam(-1,"RF",42,{0x604})["candidates"].empty(),"no live candidates");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
