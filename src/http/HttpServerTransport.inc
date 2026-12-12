@@ -1981,6 +1981,29 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/allocation/recommend") {
+                res.set(http::field::content_type,"application/json");
+                res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);Json::CharReaderBuilder reader;std::string error;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
+                }else if(req.body().size()>4096||!Json::parseFromStream(reader,body,&input,&error)||
+                    !input.isObject()||!input["adapter"].isInt()||input["adapter"].asInt()<0||input["adapter"].asInt()>255||
+                    !input["sid"].isUInt()||input["sid"].asUInt()==0||input["sid"].asUInt()>65535||
+                    !input["tune_key"].isString()||input["tune_key"].asString().empty()||input["tune_key"].asString().size()>1024||
+                    !input["caids"].isArray()||input["caids"].empty()||input["caids"].size()>64){
+                    res.result(http::status::bad_request);reply["error"]="Invalid allocation request";
+                }else{
+                    std::vector<std::uint16_t> caids;bool valid=true;
+                    for(const auto& id:input["caids"]){
+                        if(!id.isUInt()||id.asUInt()==0||id.asUInt()>65535){valid=false;break;}
+                        caids.push_back(static_cast<std::uint16_t>(id.asUInt()));
+                    }
+                    if(!valid){res.result(http::status::bad_request);reply["error"]="Invalid CAID";}
+                    else reply=dvbstreamer5::media::hardware_ci::StreamCam::recommendCam(input["adapter"].asInt(),input["tune_key"].asString(),static_cast<std::uint16_t>(input["sid"].asUInt()),caids);
+                }
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/mmi/command") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");
