@@ -30,6 +30,15 @@ int main(){
     for(auto& c:monitor["slots"][0]["consumers"]){c["forwarding"]=true;c["recovery_outage"]["active"]=false;}
     monitor["slots"][0]["ready"]=true;
     check(incidents.observe(monitor,120,10).size()==1&&incidents.report()["completed"][0]["sids"].size()==2,"group recovery");
+    CamIncidents partial;
+    auto& consumers=monitor["slots"][0]["consumers"];
+    consumers[0]["recovery_outage"]["active"]=true;consumers[0]["forwarding"]=false;
+    consumers[1]=consumers[0];
+    monitor["slots"][0]["ready"]=false;
+    check(partial.observe(monitor,200,0).size()==1,"grouped duplicate SID incident");
+    consumers.resize(1);consumers[0]["recovery_outage"]["active"]=false;consumers[0]["forwarding"]=true;
+    monitor["slots"][0]["ready"]=true;
+    check(partial.observe(monitor,205,0).size()==1&&!partial.report()["completed"][0]["recovered"].asBool(),"missing consumer is not confirmed recovery");
     CamArchive archive;
     Json::Value observation(Json::objectValue),slot(Json::objectValue);
     slot["adapter"]=4;slot["device"]=0;slot["slot"]=0;slot["ready"]=true;slot["state"]="ready";
