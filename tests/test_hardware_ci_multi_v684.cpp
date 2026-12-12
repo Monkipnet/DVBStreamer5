@@ -122,6 +122,12 @@ int main(){
     reserveCandidate.ready=reserveCandidate.routeAllowed=reserveCandidate.sameTune=true;reserveCandidate.caids={0x604};
     check(!camCandidateEligible(reserveCandidate,{0x604},1)&&camCandidateEligible(reserveCandidate,{0x604},2),"planner respects reserve");
     check(StreamCam::allocationStatus()["active_workers"].isArray(),"central allocation snapshot");
+    Json::Value rows(Json::arrayValue),row(Json::objectValue);
+    row["adapter"]=4;row["device"]=0;row["slot"]=1;row["limit"]=4;row["reserve"]=1;row["route_allowed"]=false;row["mmi_enabled"]=false;rows.append(row);
+    SlotPolicies parsed;check(parseSlotPolicies(rows,parsed,error)&&parsed.size()==1,"central slot policy");
+    rows.append(row);check(!parseSlotPolicies(rows,parsed,error)&&parsed.size()==1,"reject duplicate without partial apply");
+    rows.resize(1);rows[0]["reserve"]=5;check(!parseSlotPolicies(rows,parsed,error),"reserve cannot exceed limit");
+    rows[0]["reserve"]=1;rows[0]["route_allowed"]="true";check(!parseSlotPolicies(rows,parsed,error),"strict bool");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
