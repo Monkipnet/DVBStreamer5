@@ -1,5 +1,6 @@
 #include "ConfigManager.h"
 #include "CamSettingsPolicy.h"
+#include "media/HardwareCiSlotPolicy.h"
 #include "media/NativeTickerOverlay.h"
 #include "media/BroadcastGraphics.h"
 #include "AutoTranscodePolicy.h"
@@ -1110,6 +1111,7 @@ SubscriberListConfig SubscriberListConfig::fromJson(const Json::Value& root) {
 }
 
 bool ConfigManager::load() {
+    loadHardwareCiPolicy();
     loadBroadcastGraphics();
     if (!std::filesystem::exists(configPath)) {
         std::cerr << "Config file not found, creating default configuration: " << configPath << std::endl;
@@ -1374,6 +1376,49 @@ bool ConfigManager::saveTickerOverlays(const Json::Value& entries, std::string& 
     return true;
 }
 
+void ConfigManager::loadHardwareCiPolicy(){
+    using namespace dvbstreamer5::media::hardware_ci;
+    std::lock_guard<std::mutex> lock(fileMutex);
+    if(hardwareCiLoaded_)return;
+    hardwareCiLoaded_=true;
+    const auto path=configPath.parent_path()/"hardware-ci-slots.json";
+    std::error_code ec;
+    hardwareCiSavedPresent_=std::filesystem::exists(path,ec);
+    SlotPolicies prepared;
+    if(ec||hardwareCiSavedPresent_){
+        Json::Value root;std::string error;
+        auto size=std::filesystem::file_size(path,ec);
+        Json::CharReaderBuilder reader;reader["rejectDupKeys"]=true;reader["failIfExtra"]=true;
+        std::ifstream input(path);
+        if(ec||size>65536||!input||!Json::parseFromStream(reader,input,&root,&error)||
+           !root.isObject()||root.size()!=2||!root["version"].isInt()||root["version"].asInt()!=1||
+           !parseSlotPolicies(root["entries"],prepared,error)){
+            hardwareCiValid_=false;prepared.clear();
+            std::cerr<<"Hardware CI policy invalid; automatic routes and MMI disabled: "<<error<<std::endl;
+        }else hardwareCiSaved_=root["entries"];
+    }
+    hardwareCiStartup_=hardwareCiSaved_;hardwareCiStartupPresent_=hardwareCiSavedPresent_;
+    CentralSlotPolicy::instance().initialize(std::move(prepared),hardwareCiValid_);
+}
+Json::Value ConfigManager::hardwareCiPolicySnapshot(){
+    std::lock_guard<std::mutex> lock(fileMutex);
+    Json::Value v(Json::objectValue);
+    v["entries"]=hardwareCiSaved_;v["startup_entries"]=hardwareCiStartup_;
+    v["startup_valid"]=hardwareCiValid_;v["saved_present"]=hardwareCiSavedPresent_;
+    v["restart_required"]=!hardwareCiValid_||hardwareCiStartupPresent_!=hardwareCiSavedPresent_||hardwareCiStartup_!=hardwareCiSaved_;
+    return v;
+}
+bool ConfigManager::saveHardwareCiPolicy(const Json::Value& entries,const Json::Value& expected,std::string& error){
+    using namespace dvbstreamer5::media::hardware_ci;
+    SlotPolicies prepared;
+    if(!parseSlotPolicies(entries,prepared,error))return false;
+    std::lock_guard<std::mutex> lock(fileMutex);
+    if(expected!=hardwareCiSaved_){error="Configuration changed; reload before saving";return false;}
+    Json::Value root(Json::objectValue);root["version"]=1;root["entries"]=entries;
+    if(!writeJsonAtomic(configPath.parent_path()/"hardware-ci-slots.json",root,error))return false;
+    hardwareCiSaved_=entries;hardwareCiSavedPresent_=true;
+    return true;
+}
 void ConfigManager::loadBroadcastGraphics() {
     std::lock_guard<std::mutex> lock(fileMutex);
     using dvbstreamer5::media::graphics::Overlay;
