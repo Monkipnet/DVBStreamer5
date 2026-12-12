@@ -110,6 +110,18 @@ int main(){
     StreamCam configured(-1,-1,42,"RF",1,0,"manual",2,120);
     auto cfg=configured.snapshot();
     check(cfg["assignment_mode"].asString()=="manual"&&cfg["priority"].asInt()==2&&cfg["wait_seconds"].asInt()==120,"per-channel CAM policy snapshot");
+    check(camReserveForSlot("4:0:0=2,4:0:1=1",4,0,0)==2,"per slot reserve");
+    check(camReserveForSlot("4:0:0=2,4:0:0=1",4,0,0)==0&&camReserveForSlot("4:0:0=17",4,0,0)==0,"invalid reserve");
+    CamAdmission reserved("RF",3,1);
+    check(reserved.add("RF",3,42,error,1)&&reserved.add("RF",3,43,error,0),"ordinary capacity");
+    check(!reserved.add("RF",3,44,error,1),"protect last capacity");
+    check(reserved.add("RF",3,42,error,0),"shared SID bypasses reserve");
+    check(reserved.add("RF",3,44,error,2)&&!reserved.add("RF",3,45,error,2),"high priority respects hard limit");
+    reserved.remove(44);check(!reserved.add("RF",3,45,error,0),"reserve restored after release");
+    CamCandidate reserveCandidate;reserveCandidate.limit=3;reserveCandidate.used=2;reserveCandidate.reserve=1;
+    reserveCandidate.ready=reserveCandidate.routeAllowed=reserveCandidate.sameTune=true;reserveCandidate.caids={0x604};
+    check(!camCandidateEligible(reserveCandidate,{0x604},1)&&camCandidateEligible(reserveCandidate,{0x604},2),"planner respects reserve");
+    check(StreamCam::allocationStatus()["active_workers"].isArray(),"central allocation snapshot");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
