@@ -1,5 +1,6 @@
 #include "media/HardwareCiStream.h"
 #include "media/HardwareCiArchive.h"
+#include "media/HardwareCiQualification.h"
 #include <cctype>
 #include <cstdlib>
 #include <sys/sendfile.h>
@@ -2019,6 +2020,24 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }else if(req.body().size()>1024){
                     res.result(http::status::bad_request);reply["error"]="Request too large";
                 }else reply=dvbstreamer5::media::hardware_ci::StreamCam::compatibilityReport();
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/qualification") {
+                res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);Json::CharReaderBuilder reader;std::string error;
+                reader["rejectDupKeys"]=true;reader["failIfExtra"]=true;std::istringstream body(req.body());
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
+                }else if(req.body().size()>1024||!Json::parseFromStream(reader,body,&input,&error)||!input.isObject()||!input["action"].isString()){
+                    res.result(http::status::bad_request);reply["error"]="Invalid qualification request";
+                }else{
+                    using dvbstreamer5::media::hardware_ci::CamQualification;auto& q=CamQualification::instance();auto now=CamQualification::clock();
+                    auto action=input["action"].asString();
+                    if(action=="start"&&input["duration_seconds"].isUInt()&&CamQualification::validDuration(input["duration_seconds"].asUInt())){
+                        if(!q.start(input["duration_seconds"].asUInt(),now)){res.result(http::status::conflict);reply["error"]="Qualification already running";}else reply=q.report(now);
+                    }else if(action=="stop"){q.stop(now);reply=q.report(now);}
+                    else if(action=="read")reply=q.report(now);
+                    else{res.result(http::status::bad_request);reply["error"]="Invalid qualification action or duration";}
+                }
                 Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/monitoring") {
                 res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
