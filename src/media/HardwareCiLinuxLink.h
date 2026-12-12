@@ -43,6 +43,26 @@ private:
 };
 // One FD per physical CA node, serialized I/O and bounded per-slot queues.
 // Each slot controller remains owned by its own worker. No CA_RESET.
+enum class CiLinkFailure {None,DeviceUnavailable,SlotMissing,SlotNotReady,Unsupported,Quarantined,Protocol,DeviceIo};
+inline const char* ciLinkFailureName(CiLinkFailure failure){
+    switch(failure){
+        case CiLinkFailure::DeviceUnavailable:return "device_unavailable";
+        case CiLinkFailure::SlotMissing:return "module_missing";
+        case CiLinkFailure::SlotNotReady:return "module_not_ready";
+        case CiLinkFailure::Unsupported:return "unsupported";
+        case CiLinkFailure::Quarantined:return "slot_quarantined";
+        case CiLinkFailure::Protocol:return "protocol_error";
+        case CiLinkFailure::DeviceIo:return "device_io_error";
+        default:return "none";
+    }
+}
+inline CiLinkFailure ciSlotFailure(bool readOk,bool link,bool present,bool ready){
+    if(!readOk)return CiLinkFailure::DeviceIo;
+    if(!link)return CiLinkFailure::Unsupported;
+    if(!present)return CiLinkFailure::SlotMissing;
+    if(!ready)return CiLinkFailure::SlotNotReady;
+    return CiLinkFailure::None;
+}
 class LinuxCiLink {
     struct DeviceLink {
         std::mutex mutex;SlotInbox inbox;std::string tune;int fd=-1;unsigned count=0;
@@ -62,30 +82,30 @@ public:
     LinuxCiLink(const LinuxCiLink&)=delete;
     LinuxCiLink& operator=(const LinuxCiLink&)=delete;
     bool open(int adapter,int device,std::string& error,unsigned slot=0,const std::string& tune={}){
-        close();
+        close();failure_=CiLinkFailure::None;
 #ifdef __linux__
-        if(slot>=32){error="CI slot index out of range";return false;}
+        if(slot>=32){failure_=CiLinkFailure::Unsupported;error="CI slot index out of range";return false;}
         std::lock_guard<std::mutex> guard(registryMutex());
         auto& entry=registry()[{adapter,device}];auto d=entry.lock();
         if(!d){
             const auto list=devices();
             const auto it=std::find_if(list.begin(),list.end(),[&](const Device& x){return x.adapter==adapter&&x.index==device;});
-            if(it==list.end()){error="CA device not found";return false;}
+            if(it==list.end()){failure_=CiLinkFailure::DeviceUnavailable;error="CA device not found";return false;}
             d=std::make_shared<DeviceLink>();
             d->fd=::open(it->path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
-            if(d->fd<0){error="CA open failed: "+std::to_string(errno);return false;}
+            if(d->fd<0){failure_=CiLinkFailure::DeviceUnavailable;error="CA open failed: "+std::to_string(errno);return false;}
             struct stat st{};ca_caps_t caps{};
-            if(::fstat(d->fd,&st)!=0||!S_ISCHR(st.st_mode)){error="invalid CA device";return false;}
-            if(::flock(d->fd,LOCK_EX|LOCK_NB)!=0){error="CA device busy or lock unsupported";return false;}
+            if(::fstat(d->fd,&st)!=0||!S_ISCHR(st.st_mode)){failure_=CiLinkFailure::Unsupported;error="invalid CA device";return false;}
+            if(::flock(d->fd,LOCK_EX|LOCK_NB)!=0){failure_=CiLinkFailure::DeviceUnavailable;error="CA device busy or lock unsupported";return false;}
             if(::ioctl(d->fd,CA_GET_CAP,&caps)<0||!caps.slot_num||caps.slot_num>32||!(caps.slot_type&CA_CI_LINK)){
-                error="CA_CI_LINK device with 1–32 slots required";return false;
+                failure_=CiLinkFailure::Unsupported;error="CA_CI_LINK device with 1–32 slots required";return false;
             }
             d->count=caps.slot_num;d->tune=tune;entry=d;
         }
         std::lock_guard<std::mutex> l(d->mutex);
-        if(d->broken||d->tune!=tune||slot>=d->count){error="CA device failed, different transponder or invalid slot";return false;}
-        if(!readyLocked(*d,slot,error))return false;
-        if(!d->inbox.reserve(slot)){error="CI slot busy or quarantined";return false;}
+        if(d->broken||d->tune!=tune||slot>=d->count){failure_=d->broken?CiLinkFailure::DeviceIo:CiLinkFailure::Unsupported;error="CA device failed, different transponder or invalid slot";return false;}
+        if(!readyLocked(*d,slot,error,failure_))return false;
+        if(!d->inbox.reserve(slot)){failure_=CiLinkFailure::Quarantined;error="CI slot busy or quarantined";return false;}
         device_=std::move(d);slot_=slot;error.clear();return true;
 #else
         (void)adapter;(void)device;(void)slot;(void)tune;error="Linux CA API unavailable";return false;
@@ -93,15 +113,15 @@ public:
     }
     bool pump(ServiceController& c,std::uint64_t now,std::string& error){
 #ifdef __linux__
-        auto d=device_;if(!d){error="CA device closed";c.disconnected(error);return false;}
+        auto d=device_;if(!d){failure_=CiLinkFailure::DeviceUnavailable;error="CA device closed";c.disconnected(error);return false;}
         std::lock_guard<std::mutex> l(d->mutex);
         auto bad=[&](const std::string& why,bool physical=false){
-            error=why;if(physical)d->broken=true;c.disconnected(why);return false;
+            error=why;failure_=physical?CiLinkFailure::DeviceIo:CiLinkFailure::Protocol;if(physical)d->broken=true;c.disconnected(why);return false;
         };
-        if(d->broken)return bad("CA device I/O failed");
+        if(d->broken)return bad("CA device I/O failed",true);
         if(d->inbox.failed(slot_))return bad("CI slot receive queue overflow or malformed frame");
         if(!checked_||now-lastCheck_>=1000){
-            if(!readyLocked(*d,slot_,error))return bad(error);
+            if(!readyLocked(*d,slot_,error,failure_)){c.disconnected(error);return false;}
             checked_=true;lastCheck_=now;
         }
         // Deliver a previously dispatched response before polling again.
@@ -131,6 +151,7 @@ public:
         (void)c;(void)now;error="Linux CA API unavailable";return false;
 #endif
     }
+    CiLinkFailure failure()const{return failure_;}
     void close()noexcept{
         auto d=std::move(device_);
         if(d){std::lock_guard<std::mutex> l(d->mutex);d->inbox.release(slot_,clean_&&!d->broken);}
@@ -138,14 +159,14 @@ public:
     }
 private:
     std::shared_ptr<DeviceLink> device_;unsigned slot_=0;
+    CiLinkFailure failure_=CiLinkFailure::None;
     bool checked_=false,clean_=false;std::uint64_t lastCheck_=0;
 #ifdef __linux__
-    static bool readyLocked(DeviceLink& d,unsigned index,std::string& error){
+    static bool readyLocked(DeviceLink& d,unsigned index,std::string& error,CiLinkFailure& failure){
         ca_slot_info_t slot{};slot.num=static_cast<int>(index);
-        if(::ioctl(d.fd,CA_GET_SLOT_INFO,&slot)<0||!(slot.type&CA_CI_LINK)||
-           !(slot.flags&CA_CI_MODULE_PRESENT)||!(slot.flags&CA_CI_MODULE_READY)){
-            error="CAM missing, not ready or unsupported";return false;
-        }
+        const bool ok=::ioctl(d.fd,CA_GET_SLOT_INFO,&slot)==0;
+        failure=ciSlotFailure(ok,(slot.type&CA_CI_LINK)!=0,(slot.flags&CA_CI_MODULE_PRESENT)!=0,(slot.flags&CA_CI_MODULE_READY)!=0);
+        if(failure!=CiLinkFailure::None){error=ciLinkFailureName(failure);return false;}
         return true;
     }
 #endif
