@@ -101,6 +101,10 @@ int main(){
     check(camWaitBefore(wa,wb,waitAdmission,20000),"aging and FIFO");
     check(!wa.expired(29999)&&wa.expired(30000),"bounded wait");
     check(waitAdmission.add("RF",2,44,error)&&camWaitBefore(wc,wb,waitAdmission,2000),"shared SID preferred");
+    check(pmtCaids(pmt())==std::vector<std::uint16_t>({0x100,0x604}),"program CAIDs sorted");
+    auto badPmt=pmt();badPmt.back()^=1;
+    check(pmtCaids(badPmt).empty(),"bad CRC cannot route");
+    check(pmtCaids({}).empty(),"missing PMT cannot route");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
