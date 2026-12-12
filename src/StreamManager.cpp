@@ -2730,11 +2730,27 @@ void StreamManager::monitorNativeStream(StreamState* state) {
     dvbstreamer5::media::network::InputLivenessPolicy inputLiveness(
         bufferedNetworkInput);
     bool telegramInputUnavailable = false;
+    bool camAlarm=false;
+    const bool camAlerts=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_TELEGRAM");return p&&std::string(p)=="1";}();
     while (!state->monitorStop.load()) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         if (state->monitorStop.load()) break;
         auto* relay = state->nativeRelay.get();
         if (!relay) break;
+        if(camAlerts&&state->hardwareCi){
+            const auto ci=state->hardwareCi->snapshot();const auto& outage=ci["recovery_outage"];
+            const bool interrupted=outage["active"].asBool();
+            if(interrupted!=camAlarm){
+                camAlarm=interrupted;
+                auto notificationConfig=state->config;notificationConfig.id="cam:"+notificationConfig.id;
+                const auto duration=outage[interrupted?"current_ms":"last_ms"].asUInt64();
+                sendTelegramStreamState(telegramNotifier,configManager,notificationConfig,interrupted?"🔴":"🟢",
+                    interrupted?telegramText(configManager,"CAM: прерывание вещания","CAM: forwarding interrupted"):
+                                telegramText(configManager,"CAM: вещание восстановлено","CAM: forwarding restored"),
+                    "CA "+std::to_string(ci["adapter"].asInt())+":"+std::to_string(ci["device"].asInt())+":"+std::to_string(ci["slot"].asUInt())+
+                    " / SID "+std::to_string(ci["sid"].asUInt())+" / "+std::to_string(duration)+" ms");
+            }
+        }
         // A shared DVB relay is fed with the complete multiplex. For a
         // configured service the tile must show that service's post-remap,
         // non-null bitrate rather than the 40-80 Mbit/s transponder rate.
