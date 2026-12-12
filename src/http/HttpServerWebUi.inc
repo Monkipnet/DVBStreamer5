@@ -13598,6 +13598,27 @@ async function hardwareCiMonitoring(root){
   }
   refresh.onclick=load;await load();
 }
+async function hardwareCiArchivePanel(root){
+  const l=graphicsText,make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
+  root.append(make('h3',l('Долговременная история CAM','CAM historical archive','Arhiva CAM-a','CAM-Archiv')));
+  const select=make('select');for(const [v,t] of [[24,'24 h'],[168,'7 d'],[720,'30 d']]){const o=make('option',t);o.value=String(v);select.append(o);}root.append(select);
+  const output=make('div');root.append(output);
+  let snapshot=null;
+  const save=(data,type,name)=>{const url=URL.createObjectURL(new Blob([data],{type}));const a=make('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  const json=make('button','JSON'),csv=make('button','CSV');json.type=csv.type='button';root.append(json,csv);
+  json.onclick=()=>{if(snapshot)save(JSON.stringify(snapshot,null,2),'application/json','cam-history.json');};
+  csv.onclick=()=>{if(snapshot){const rows=['slot,hour_utc,observed_s,ready_s'];for(const b of snapshot.buckets||[])rows.push([String(b.slot).replace(/[^0-9:]/g,''),new Date(Number(b.hour)*1000).toISOString(),Number(b.observed_s),Number(b.ready_s)].join(','));save(rows.join('\n'),'text/csv','cam-history.csv');}};
+  async function load(){snapshot=null;json.disabled=csv.disabled=true;select.disabled=true;try{
+    const d=await fetchJson('/api/hardware-ci/history',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify({hours:Number(select.value)})},10000);
+    if(!root.isConnected)return;snapshot=d;output.replaceChildren();json.disabled=csv.disabled=false;
+    output.append(make('p',l('Почасовые данные, только наблюдаемое время','Hourly data, observed time only','Satni podaci, samo promatrano vrijeme','Stundendaten, nur beobachtete Zeit')));
+    if(d.storage_error)output.append(make('p',d.storage_error));
+    for(const s of d.summary||[])output.append(make('p','CA '+s.slot+' · '+Number(s.readiness_percent).toFixed(2)+'% · '+Number(s.observed_s)+' s'));
+    const events=make('details');events.append(make('summary',l('Журнал событий','Event log','Dnevnik događaja','Ereignisprotokoll')));
+    for(const e of (d.events||[]).slice(-200).reverse())events.append(make('p',new Date(Number(e.at)*1000).toISOString()+' · '+e.slot+' · '+e.state));output.append(events);
+  }catch(e){if(root.isConnected)output.textContent=e.message||String(e);}finally{select.disabled=false;}}
+  select.onchange=load;await load();
+}
 async function hardwareCiSlotPolicyEditor(root){
   const l=graphicsText;
   const make=(tag,label)=>{const el=document.createElement(tag);if(label)el.textContent=label;return el;};
@@ -13637,13 +13658,14 @@ async function openHardwareCiModal(){
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
-    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div>'+
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div><div class="edit-section" id="hardwareCiArchive"></div>'+
       '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
     const summary=document.getElementById('hardwareCiAllocationSummary');if(summary)hardwareCiAllocationSummary(summary);
     const policy=document.getElementById('hardwareCiSlotPolicy');if(policy)hardwareCiSlotPolicyEditor(policy);
     const monitoring=document.getElementById('hardwareCiMonitoring');if(monitoring)hardwareCiMonitoring(monitoring);
+    const archive=document.getElementById('hardwareCiArchive');if(archive)hardwareCiArchivePanel(archive);
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
       const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
