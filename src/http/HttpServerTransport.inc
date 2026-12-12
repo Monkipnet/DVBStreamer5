@@ -1981,6 +1981,15 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/allocation/status") {
+                res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
+                Json::Value reply(Json::objectValue);
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
+                }else if(req.body().size()>1024){
+                    res.result(http::status::bad_request);reply["error"]="Request too large";
+                }else reply=dvbstreamer5::media::hardware_ci::StreamCam::allocationStatus();
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/allocation/recommend") {
                 res.set(http::field::content_type,"application/json");
                 res.set(http::field::cache_control,"no-store");
