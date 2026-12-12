@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-installation-validation-v695-1
+      - ci-cam-main-integration-v696
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +28,152 @@ jobs:
         with:
           name: hardware-ci-test-logs
           path: ci-results/*.log
+
+  media-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install media regression dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config libssl-dev libjsoncpp-dev libboost-dev python3 nodejs
+      - name: Emulate T2-MI over MPEG-TS without a DVB tuner
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -UNDEBUG -Isrc \
+            tests/test_t2mi_inner_ts.cpp -o /tmp/dvbstreamer5-t2mi-emulator
+          /tmp/dvbstreamer5-t2mi-emulator
+          echo "PASS: emulated T2-MI BBFRAME, PLP selection, CRC and continuity"
+
+      - name: Emulate DVB DVR buffer resizing for 4 PCIe tuners (V617)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -UNDEBUG -Isrc \
+            tests/test_dvb_dvr_buffer_v617.cpp -o /tmp/dvb-dvr-buffer-v617
+          /tmp/dvb-dvr-buffer-v617
+          python3 tests/test_dvb_dvr_buffer_v617.py
+
+      - name: Emulate V649 blocked HLS writer
+        run: |
+          c++ -std=c++17 -pthread -Wall -Wextra -Werror -Isrc tests/test_async_hls_input_v649.cpp -o /tmp/async-hls-v649
+          /tmp/async-hls-v649
+
+      - name: V665 copy CBR early timeline cold-start regression
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_early_timeline_v665.cpp src/media/CbrTsPacer.cpp -o /tmp/copy-cbr-early-v665
+          /tmp/copy-cbr-early-v665
+
+      - name: V668 adaptive observer clock recovery
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_clock_recovery_v668.cpp -o /tmp/observer-clock-v668
+          /tmp/observer-clock-v668
+
+      - name: V668 copy CBR PCR qualification and outage recovery
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/media_core/test_udp_psi_repeater_v671.cpp -o /tmp/udp-psi-repeater-v671
+          /tmp/udp-psi-repeater-v671
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_cbr_pcr_v665.cpp -o /tmp/copy-cbr-pcr-v665
+          /tmp/copy-cbr-pcr-v665
+
+      - name: V664 default observer policies and deadline-aware PCR scheduling
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_deadline_v664.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-deadline-v664
+          /tmp/observer-deadline-v664
+
+      - name: V663 real-time reservoir refill and post-outage jitter
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_reservoir_recovery_v663.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-reservoir-v663
+          /tmp/observer-reservoir-v663
+
+      - name: V662 PCR guard recovery after drained native input outage
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_guard_recovery_v662.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-guard-recovery-v662
+          /tmp/observer-guard-recovery-v662
+
+      - name: V661 bounded dynamic observer PCR reserve
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_dynamic_reserve_v661.cpp -o /tmp/observer-dynamic-reserve-v661
+          /tmp/observer-dynamic-reserve-v661
+
+      - name: V660 recent DTS reserve recovery
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_dts_reserve_v660.cpp -o /tmp/observer-dts-reserve-v660
+          /tmp/observer-dts-reserve-v660
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_pes_reserve_v660.cpp -o /tmp/observer-pes-reserve-v660
+          /tmp/observer-pes-reserve-v660
+
+      - name: V659 bounded observer PCR reserve
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_observer_pcr_reserve_v659.cpp -o /tmp/observer-pcr-reserve-v659
+          /tmp/observer-pcr-reserve-v659
+
+      - name: V658 default copy video audio mux and bounded idle escape
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_copy_audio_mux_v657.cpp -o /tmp/copy-audio-mux-v657
+          /tmp/copy-audio-mux-v657
+
+      - name: V652 bounded PCR output clock
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/test_observer_pcr_clock_v652.cpp -o /tmp/observer-pcr-clock-v652
+          /tmp/observer-pcr-clock-v652
+
+      - name: V655 adaptive periodic and urgent audio observer regression
+        run: |
+          c++ -std=c++17 -O2 -Isrc tests/media_core/test_source_pcr_packet_pacing.cpp src/media/CbrTsPacer.cpp -o /tmp/observer-pcr-v650
+          /tmp/observer-pcr-v650
+
+      - name: Emulate DVB-T/T2 adapter editing, PLP/bandwidth and original compact tiles
+        run: |
+          node tests/web/test_terrestrial_adapter_edit_v602.js
+          node tests/web/test_astra_cesbo_compact_tiles_v601.js
+          c++ -std=c++17 -O2 -Wall -Wextra -UNDEBUG -Isrc \
+            tests/test_dvb_terrestrial_mux_edit_v602.cpp -o /tmp/dvb-t2-mux-editor-v602
+          /tmp/dvb-t2-mux-editor-v602
+
+      - name: Emulate DVB-S2 transponder stop and scan with translated header search
+        run: node tests/web/test_transponder_scan_v538.js
+
+      - name: Validate DVB-T/T2 UI, terrestrial API and JavaScript syntax
+        run: |
+          node tests/web/test_dvb_terrestrial_ui.js
+          # Physical frontend emulation without a DVB tuner/FFmpeg/OSCam.
+          c++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/test_shared_dvb_t2_key_v590.cpp -o /tmp/dvb-t2-key-v590
+          /tmp/dvb-t2-key-v590
+
+      - name: Emulate HLS tail cleanup, orphan recovery, ABR/CMAF and restart isolation
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -UNDEBUG -Isrc \
+            tests/test_hls_temporary_cleanup_v598.cpp -o /tmp/dvbstreamer5-hls-cleanup-v598
+          /tmp/dvbstreamer5-hls-cleanup-v598
+          node tests/web/test_hls_tail_cleanup_v598.js
+
+      - name: Verify per-channel WISI Chameleon encoder profile UI
+        run: node tests/web/test_wisi_chameleon_profile_ui.js
+
+      - name: Verify persistent UDP input filters and metrics-poll checkbox state
+        run: node tests/web/test_udp_filter_persistence_v511.js
+
+      - name: Verify force-stop and configuration migration UI/API
+        run: |
+          node tests/web/test_stream_toggle_stop_policy.js
+          node tests/web/test_external_config_transfer_ui.js
+          node tests/web/test_astra_json_dvb_v532.js
+          node tests/web/test_ondemand_activation_v528.js
+          node tests/web/test_ondemand_viewer_v529.js
+          node tests/web/test_ondemand_hls_prefill_v530.js
+          node tests/web/test_restart_ondemand_v531.js
+          node tests/web/test_force_program_restart_v639.js
+          node tests/web/test_runtime_recovery_v552.js
+
+      - name: Verify signed binary update policy and UI
+        run: node tests/web/test_binary_update_policy.js
+      - name: Full native media core regression
+        run: |
+          cmake -S tests/media_core -B build-test-media-ci -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-test-media-ci --parallel 2
+          ctest --test-dir build-test-media-ci --output-on-failure --timeout 120
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-media-test-logs
+          path: build-test-media-ci/Testing/Temporary/*.log
 
   full-build:
     runs-on: ubuntu-24.04
@@ -76,6 +222,8 @@ jobs:
         with:
           name: cumulative-ctest-logs
           path: build/Testing/Temporary/*.log
+      - name: Verify legacy configuration and Billing API on actual binary
+        run: python3 tests/test_billing_discovery_http_v670.py build/DVBStreamer5
       - name: Build pinned iCAM TSDecrypt
         run: |
           git clone https://github.com/gfto/tsdecrypt.git /tmp/dvbstreamer5-tsdecrypt
@@ -92,19 +240,19 @@ jobs:
             echo "::warning::oscam-mini unavailable; portable bundle will not require it"
           fi
           bash scripts/make_portable_linux_bundle.sh "${args[@]}"
-          (cd dist && sha256sum -c DVBStreamer5-10.8.695-linux-x86_64.tar.gz.sha256)
-          test -x dist/DVBStreamer5-10.8.695-linux-x86_64/bin/tsdecrypt
-          test -s dist/DVBStreamer5-10.8.695-linux-x86_64/bin/tsdecrypt.bin
+          (cd dist && sha256sum -c DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256)
+          test -x dist/DVBStreamer5-10.8.696-linux-x86_64/bin/tsdecrypt
+          test -s dist/DVBStreamer5-10.8.696-linux-x86_64/bin/tsdecrypt.bin
       - name: Verify extracted portable RC1 and run isolated instances
         shell: bash
         run: |
           set -euo pipefail
           temp="$(mktemp -d)"
           trap 'rm -rf -- "$temp"' EXIT
-          tar -xzf dist/DVBStreamer5-10.8.695-linux-x86_64.tar.gz -C "$temp"
-          bundle="$temp/DVBStreamer5-10.8.695-linux-x86_64"
+          tar -xzf dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz -C "$temp"
+          bundle="$temp/DVBStreamer5-10.8.696-linux-x86_64"
           (cd "$bundle" && sha256sum --strict -c SHA256SUMS > /tmp/rc1-manifest.log)
-          test "$(cat "$bundle/VERSION")" = 10.8.695
+          test "$(cat "$bundle/VERSION")" = 10.8.696
           for script in run.sh install.sh legacy-install.sh uninstall.sh updater.sh; do
             test -x "$bundle/$script"
             bash -n "$bundle/$script"
@@ -124,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(ps -p 1 -o comm=)" = systemd
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.695-linux-x86_64" | tee /tmp/rc1-installation.log
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.696-linux-x86_64" | tee /tmp/rc1-installation.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -133,8 +281,8 @@ jobs:
       - name: Upload experimental portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.695-linux-x86_64-rc1-v695-1
+          name: DVBStreamer5-10.8.696-linux-x86_64-integration-candidate
           path: |
-            dist/DVBStreamer5-10.8.695-linux-x86_64.tar.gz
-            dist/DVBStreamer5-10.8.695-linux-x86_64.tar.gz.sha256
+            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.696-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
