@@ -142,6 +142,16 @@ with tempfile.TemporaryDirectory(prefix="dvb-ci-rc1-") as work:
                     ("/api/hardware-ci/history",{"hours":24}),
                 ):
                     request(port,endpoint,body,cookie)
+            qualification="/api/hardware-ci/qualification"
+            request(pa,qualification,{"action":"read"},expect=(401,403))
+            request(pa,qualification,{"action":"start","duration_seconds":1},ca,expect=(400,))
+            started=json.loads(request(pa,qualification,{"action":"start","duration_seconds":900},ca)[0])
+            assert started["active"] and started["streams"]==[]
+            request(pa,qualification,{"action":"start","duration_seconds":3600},ca,expect=(409,))
+            assert not json.loads(request(pb,qualification,{"action":"read"},cb)[0])["active"]
+            stopped=json.loads(request(pa,qualification,{"action":"stop"},ca)[0])
+            assert stopped["state"]=="stopped" and not stopped["active"]
+            assert not stopped["hardware_certification"] and not stopped["pcr_measurement_available"]
             stop(p);processes.remove(p)
             assert request(pb,"/health")[0]==b"Healthy"
             p=start(a,pa,la);processes.append(p)
