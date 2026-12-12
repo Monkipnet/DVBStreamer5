@@ -13658,6 +13658,29 @@ async function hardwareCiSlotPolicyEditor(root){
     };
   }catch(e){if(root.isConnected)root.textContent=e.message||String(e);}
 }
+async function hardwareCiQualificationPanel(root){
+  const l=graphicsText,make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
+  root.append(make('h3',l('Удалённая квалификация CAM','Remote CAM qualification','Udaljena provjera CAM-a','CAM-Fernprüfung')));
+  root.append(make('p',l('Пассивные измерения действующих потоков. PCR пока не измеряется. История только до перезапуска процесса.','Passive measurements of running streams. PCR not measured yet. History is process-local.','Pasivno mjerenje aktivnih tokova. PCR se još ne mjeri. Povijest je lokalna procesu.','Passive Messung laufender Streams. PCR noch nicht gemessen. Verlauf nur im Prozess.')));
+  const period=make('select');for(const [v,t] of [[900,'15 min'],[3600,'1 h'],[10800,'3 h'],[86400,'24 h']]){const o=make('option',t);o.value=String(v);period.append(o);}
+  const start=make('button',l('Начать','Start','Pokreni','Starten')),stop=make('button',l('Завершить','Stop','Zaustavi','Beenden')),download=make('button','JSON'),out=make('div');
+  start.type=stop.type=download.type='button';root.append(period,start,stop,download,out);let data=null,busy=false;
+  async function request(action){
+    if(busy||!root.isConnected)return;busy=true;start.disabled=stop.disabled=true;
+    try{
+      data=await fetchJson('/api/hardware-ci/qualification',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify({action,duration_seconds:Number(period.value)})},10000);
+      if(!root.isConnected)return;out.replaceChildren();out.append(make('p',data.state+' · '+Math.floor(Number(data.elapsed_ms)/1000)+' / '+data.duration_seconds+' s'));
+      if(data.truncated)out.append(make('p',l('Ограничение 32 потоков','32 stream limit','Ograničenje 32 toka','Limit 32 Streams')));
+      for(const s of data.streams||[]){
+        out.append(make('p',s.stream_id+' · CA '+s.adapter+':'+s.device+':'+s.slot+' · SID '+s.sid+' · '+s.status));
+        out.append(make('p','IN '+Math.round(s.input_bps/1000)+' / OUT payload '+Math.round(s.output_payload_bps/1000)+' kbit/s · CC IN Δ '+s.input_cc_delta+' · scrambled OUT Δ '+s.output_scrambled_delta+' · '+l('наблюдение','observed','promatrano','beobachtet')+' '+Math.round(s.observed_ms/1000)+' s · gaps '+s.gaps+' · restarts '+s.restarts));
+      }
+    }catch(e){if(root.isConnected)out.textContent=e.message||String(e);}
+    finally{busy=false;start.disabled=!!data?.active;stop.disabled=!data?.active;download.disabled=!data;}
+  }
+  start.onclick=()=>request('start');stop.onclick=()=>request('stop');download.onclick=()=>{if(!data)return;const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=make('a');a.href=u;a.download='cam-qualification.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+  await request('read');const timer=setInterval(()=>{if(!root.isConnected){clearInterval(timer);return;}request('read');},5000);
+}
 async function hardwareCiCompatibilityPanel(root){
   const l=graphicsText,make=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e;};
   root.replaceChildren();
@@ -13688,7 +13711,7 @@ async function openHardwareCiModal(){
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
-    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div><div class="edit-section" id="hardwareCiArchive"></div><div class="edit-section" id="hardwareCiCompatibility"></div>'+
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div><div class="edit-section" id="hardwareCiMonitoring"></div><div class="edit-section" id="hardwareCiArchive"></div><div class="edit-section" id="hardwareCiCompatibility"></div><div class="edit-section" id="hardwareCiQualification"></div>'+
       '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
@@ -13697,6 +13720,7 @@ async function openHardwareCiModal(){
     const monitoring=document.getElementById('hardwareCiMonitoring');if(monitoring)hardwareCiMonitoring(monitoring);
     const archive=document.getElementById('hardwareCiArchive');if(archive)hardwareCiArchivePanel(archive);
     const compatibility=document.getElementById('hardwareCiCompatibility');if(compatibility)hardwareCiCompatibilityPanel(compatibility);
+    const qualification=document.getElementById('hardwareCiQualification');if(qualification)hardwareCiQualificationPanel(qualification);
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
       const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
