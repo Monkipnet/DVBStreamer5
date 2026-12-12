@@ -383,7 +383,7 @@ if [[ -d "$INSTALL_DIR/oscam-mini/config" ]]; then
 fi
 
 log "Installing application runtime under $INSTALL_DIR"
-for item in bin lib web ca-plugins etc tls run.sh updater.sh VERSION PORTABILITY.txt BUNDLE-INFO.txt SHA256SUMS scripts uninstall.sh; do
+for item in bin lib web ca-plugins etc tls run.sh updater.sh VERSION PORTABILITY.txt BUNDLE-INFO.txt SHA256SUMS docs scripts uninstall.sh; do
     [[ -e "$BUNDLE_DIR/$item" ]] || continue
     rm -rf -- "$INSTALL_DIR/$item"
     cp -a -- "$BUNDLE_DIR/$item" "$INSTALL_DIR/$item"
@@ -492,6 +492,9 @@ chmod 0755 "$STAGE/legacy-install.sh"
 install -m 0755 "$PROJECT_ROOT/scripts/dvbstreamer5_multi_install.sh" "$STAGE/install.sh"
 
 install -m 0755 "$PROJECT_ROOT/scripts/dvbstreamer5_uninstall.sh" "$STAGE/uninstall.sh"
+install -d -m 0755 "$STAGE/docs"
+install -m 0644 "$PROJECT_ROOT/docs/HARDWARE_CI_OPERATIONS.md" "$STAGE/docs/HARDWARE_CI_OPERATIONS.md"
+install -m 0644 "$PROJECT_ROOT/docs/HARDWARE_CI_RC1.md" "$STAGE/docs/HARDWARE_CI_RC1.md"
 
 cat > "$STAGE/INSTALL.txt" <<'EOF_INSTALL_TXT'
 DVBStreamer5 installable Linux bundle
