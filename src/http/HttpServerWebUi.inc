@@ -13563,16 +13563,51 @@ async function hardwareCiAllocationSummary(root){
     if(!workers.length)root.textContent=l('Нет активных CAM','No active CAM','Nema aktivnih CAM-ova','Keine aktiven CAMs');
   }catch(e){if(root.isConnected)root.textContent=e.message||String(e);}
 }
+async function hardwareCiSlotPolicyEditor(root){
+  const l=graphicsText;
+  const make=(tag,label)=>{const el=document.createElement(tag);if(label)el.textContent=label;return el;};
+  const call=(payload)=>fetchJson('/api/hardware-ci/slot-policy',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify(payload)},10000);
+  try{
+    let snapshot=await call({action:'read'});if(!root.isConnected)return;
+    const original=JSON.stringify(snapshot.entries);
+    root.replaceChildren();
+    root.append(make('h3',l('Настройки физических CI-слотов','Physical CI slot settings','Postavke fizičkih CI utora','Physische CI-Schächte')));
+    root.append(make('p',l('Сохранение не перезапускает службу. Параметры вступают в силу после планового перезапуска. Разрешайте автомаршрут только после проверки TS.','Saving does not restart the service. Changes take effect after a planned restart. Allow auto routing only after TS verification.','Spremanje ne pokreće servis ponovno. Promjene vrijede nakon planiranog ponovnog pokretanja. Dopustite rutu tek nakon TS provjere.','Speichern startet den Dienst nicht neu. Änderungen gelten nach geplantem Neustart. Auto-Route erst nach TS-Prüfung erlauben.')));
+    const status=make('p');status.setAttribute('role','status');root.append(status);
+    const rows=make('div');root.append(rows);
+    function addRow(value){
+      const row=make('div');row.className='edit-section';rows.append(row);
+      const fields=[['adapter','Adapter',0,255],['device','CA',0,255],['slot','Slot',0,31],['limit',l('Лимит','Limit','Limit','Limit'),1,16],['reserve',l('Резерв','Reserve','Rezerva','Reserve'),0,16]];
+      for(const [key,title,min,max] of fields){const label=make('label',title);const input=make('input');input.type='number';input.min=String(min);input.max=String(max);input.step='1';input.value=String(value[key]);input.dataset.key=key;label.append(input);row.append(label);}
+      for(const [key,title] of [['route_allowed',l('Автомаршрут','Auto route','Automatska ruta','Auto-Route')],['mmi_enabled','MMI']]){const label=make('label',title);const input=make('input');input.type='checkbox';input.checked=value[key]===true;input.dataset.key=key;label.append(input);row.append(label);}
+      const remove=make('button',l('Удалить','Remove','Ukloni','Entfernen'));remove.type='button';remove.onclick=()=>row.remove();row.append(remove);
+    }
+    for(const row of snapshot.entries||[])addRow(row);
+    const add=make('button',l('Добавить слот','Add slot','Dodaj utor','Schacht hinzufügen'));add.type='button';add.onclick=()=>{if(rows.children.length<128)addRow({adapter:0,device:0,slot:0,limit:1,reserve:0,route_allowed:false,mmi_enabled:false});};root.append(add);
+    const save=make('button',l('Сохранить для следующего запуска','Save for next startup','Spremi za sljedeće pokretanje','Für nächsten Start speichern'));save.type='button';root.append(save);
+    status.textContent=snapshot.restart_required?l('Требуется плановый перезапуск','Planned restart required','Potreban planirani restart','Geplanter Neustart nötig'):'';
+    save.onclick=async()=>{
+      const entries=Array.from(rows.children,row=>{const v={};for(const input of row.querySelectorAll('input[data-key]'))v[input.dataset.key]=input.type==='checkbox'?input.checked:(input.value===''?null:Number(input.value));return v;});
+      if(entries.some(v=>['adapter','device','slot','limit','reserve'].some(k=>!Number.isInteger(v[k])))){status.textContent=l('Проверьте числовые поля','Check numeric fields','Provjerite brojeve','Zahlen prüfen');return;}
+      if(!confirm(l('Сохранить настройки для следующего запуска службы?','Save settings for the next service startup?','Spremiti postavke za sljedeće pokretanje?','Einstellungen für nächsten Dienststart speichern?')))return;
+      save.disabled=true;
+      try{await call({action:'save',entries,expected:JSON.parse(original),maintenance_confirmed:true});if(root.isConnected)await hardwareCiSlotPolicyEditor(root);}
+      catch(e){status.textContent=e.message||String(e);}
+      finally{save.disabled=false;}
+    };
+  }catch(e){if(root.isConnected)root.textContent=e.message||String(e);}
+}
 async function openHardwareCiModal(){
   const l=graphicsText,esc=escapeHtmlValue;
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
     const list=Array.isArray(data.devices)?data.devices:[];
-    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div>'+
+    openModal('<h2>'+l('Аппаратные CI / CAM','Hardware CI / CAM','Hardverski CI / CAM','Hardware CI / CAM')+'</h2><div id="hardwareCiAllocationSummary"></div><div class="edit-section" id="hardwareCiSlotPolicy"></div>'+
       '<p class="field-help">'+l('Обнаружение устройств не открывает CI. Экспериментальное управление CAM настраивается в плитке канала. Проверку выполняйте только при свободном CA-устройстве.','Inventory does not open CI devices. Experimental CAM control is configured per tile. Probe only an idle CA device.','Popis ne otvara CI uređaje. Eksperimentalni CAM konfigurira se po kanalu. Provjerite samo slobodan CA uređaj.','Die Inventur öffnet keine CI-Geräte. Experimentelle CAM-Steuerung pro Kanal. Nur freie CA-Geräte prüfen.')+'</p>'+
       (list.length?list.map((d,i)=>'<div class="edit-section"><strong>'+esc(d.path)+'</strong> <button type="button" class="button-secondary" id="hardwareCiProbe'+i+'">'+l('Проверить слоты','Probe slots','Provjeri utore','Schächte prüfen')+'</button><pre id="hardwareCiResult'+i+'" style="white-space:pre-wrap;font-size:11px"></pre></div>').join(''):'<p>'+l('Устройства CA не обнаружены. Проверьте драйвер и /dev/dvb.','No CA devices detected. Check driver and /dev/dvb.','CA uređaji nisu pronađeni. Provjerite upravljački program i /dev/dvb.','Keine CA-Geräte gefunden. Treiber und /dev/dvb prüfen.')+'</p>')+
       '<div class="modal-actions"><button class="button-secondary" onclick="closeModal()">'+t('cancel')+'</button><button class="button-secondary" onclick="openHardwareCiModal()">'+l('Обновить','Refresh','Osvježi','Aktualisieren')+'</button></div>');
     const summary=document.getElementById('hardwareCiAllocationSummary');if(summary)hardwareCiAllocationSummary(summary);
+    const policy=document.getElementById('hardwareCiSlotPolicy');if(policy)hardwareCiSlotPolicyEditor(policy);
     list.forEach((d,i)=>{
       const button=document.getElementById('hardwareCiProbe'+i),out=document.getElementById('hardwareCiResult'+i);
       const panel=document.createElement('div');panel.className='edit-section';out.after(panel);hardwareCiMmiPanel(panel,d);
