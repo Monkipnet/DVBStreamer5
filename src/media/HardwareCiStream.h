@@ -148,6 +148,7 @@ public:
         ids_.emplace(sid,1);return true;
     }
     void remove(std::uint16_t sid){auto it=ids_.find(sid);if(it!=ids_.end()&&!--it->second)ids_.erase(it);}
+    bool compatible(const std::string& tune,unsigned limit)const{return tune==tune_&&limit==limit_;}
     unsigned consumers(std::uint16_t sid)const{auto it=ids_.find(sid);return it==ids_.end()?0:it->second;}
     std::size_t size()const{return ids_.size();}
 private:
@@ -206,6 +207,39 @@ inline std::vector<CamCandidate> rankCamCandidates(std::vector<CamCandidate> can
 inline bool camRouteAllowed(int adapter,int device,unsigned slot){
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_ROUTING_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
+}
+// Opt-in waiting on the already selected physical slot; never preempt live services.
+inline bool camWaitEnabled(){
+    static const bool enabled=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_WAIT_QUEUE");return p&&std::string(p)=="1";}();
+    return enabled;
+}
+inline bool camSidInList(const std::string& list,std::uint16_t sid){
+    if(!sid||list.size()>4096)return false;
+    const auto key=std::to_string(sid);std::size_t pos=0;
+    while(pos<list.size()){
+        auto end=list.find(',',pos);if(end==std::string::npos)end=list.size();
+        if(list.compare(pos,end-pos,key)==0)return true;
+        pos=end+1;
+    }
+    return false;
+}
+inline unsigned camSidPriority(std::uint16_t sid){
+    static const std::string high=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_HIGH_PRIORITY_SIDS");return p?std::string(p):std::string();}();
+    static const std::string low=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_LOW_PRIORITY_SIDS");return p?std::string(p):std::string();}();
+    return camSidInList(high,sid)?2:camSidInList(low,sid)?0:1;
+}
+struct CamWaitEntry {
+    std::shared_ptr<CamClient> client;unsigned priority=1;std::uint64_t since=0;
+    bool expired(std::uint64_t now)const{return now>=since&&now-since>=30000;}
+    unsigned effective(std::uint64_t now)const{
+        return std::min(2U,priority+static_cast<unsigned>(std::min<std::uint64_t>(2,now>=since?(now-since)/10000:0)));
+    }
+};
+inline bool camWaitBefore(const CamWaitEntry& a,const CamWaitEntry& b,const CamAdmission& admission,std::uint64_t now){
+    const bool ar=admission.consumers(a.client->sid)>0,br=admission.consumers(b.client->sid)>0;
+    if(ar!=br)return ar;
+    if(a.effective(now)!=b.effective(now))return a.effective(now)>b.effective(now);
+    return a.since<b.since;
 }
 struct MmiCommand {
     ServiceController::MmiAction action=ServiceController::MmiAction::Enter;
@@ -286,8 +320,19 @@ public:
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e){
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
-        if(releasing_.count(c->sid)){e="CAM service release pending";return false;}
-        if(!admission_.add(tune,limit,c->sid,e))return false;
+        if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
+        const bool releasing=releasing_.count(c->sid)!=0;
+        const bool waitTurn=!waiting_.empty()&&!admission_.consumers(c->sid);
+        if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e)){
+            if(!camWaitEnabled()||clients_.empty()||waiting_.size()>=64){
+                if(releasing)e="CAM service release pending";
+                else if(waitTurn)e="CAM requests waiting";
+                return false;
+            }
+            {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_cam_capacity";}
+            waiting_.push_back({c,camSidPriority(c->sid),ciNow()});
+            e.clear();return true;
+        }
         c->attachedAt=ciNow();clients_.emplace(c->sid,c);
         if(!thread_.joinable()){
             try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){failAll(e.what());}catch(...){failAll("CAM worker exception");}});}
@@ -298,6 +343,9 @@ public:
     void detach(const std::shared_ptr<CamClient>& c)noexcept{
         c->stop=true;c->forward=false;
         std::unique_lock<std::mutex> l(mutex_);
+        for(auto it=waiting_.begin();it!=waiting_.end();++it)if(it->client==c){
+            waiting_.erase(it);c->detached=true;return;
+        }
         // Device operations run outside mutex. A faulty blocking driver may
         // delay shutdown; never release tuner ownership before CA release.
         condition_.wait(l,[&]{return c->detached.load()||dead_.load();});
@@ -305,7 +353,7 @@ public:
     Json::Value mmiStatus()const{
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
-        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;}v["mmi"]=mailbox_.status();
+        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
     }
     CamCandidate candidate(const std::string& tune,std::uint16_t sid)const{
@@ -324,6 +372,7 @@ private:
     const bool mmiEnabled_;MmiMailbox mailbox_;
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
+    std::vector<CamWaitEntry> waiting_; // mutex_
     std::map<std::uint16_t,bool> releasing_; // protected by mutex_
     std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
     bool allocationReady_=false;std::vector<std::uint16_t> allocationCaids_; // mutex_
@@ -354,11 +403,35 @@ private:
         }
         releasing_[c->sid]=true;return true;
     }
+    void promoteWaiting(std::uint64_t now){
+        std::vector<std::shared_ptr<CamClient>> expired;
+        {
+            std::lock_guard<std::mutex> l(mutex_);
+            for(auto it=waiting_.begin();it!=waiting_.end();){
+                auto c=it->client;
+                if(c->stop||c->failed||it->expired(now)){
+                    c->detached=true;
+                    if(!c->stop&&!c->failed)expired.push_back(c);
+                    it=waiting_.erase(it);
+                }else ++it;
+            }
+            std::stable_sort(waiting_.begin(),waiting_.end(),[&](const auto& a,const auto& b){return camWaitBefore(a,b,admission_,now);});
+            for(auto it=waiting_.begin();it!=waiting_.end();){
+                auto c=it->client;std::string error;
+                if(releasing_.count(c->sid)||!admission_.add(tune_,limit_,c->sid,error)){++it;continue;}
+                c->attachedAt=now;clients_.emplace(c->sid,c);
+                {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_pmt";}
+                it=waiting_.erase(it);
+            }
+        }
+        condition_.notify_all();
+        for(auto& c:expired)c->fail("CAM capacity wait timeout");
+    }
     void failAll(const std::string& why){
         std::vector<std::shared_ptr<CamClient>> v;
         {std::lock_guard<std::mutex> l(mutex_);dead_=true;mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
-            clients_.clear();}
+            clients_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();}
         condition_.notify_all();
         for(auto& c:v)c->fail(why);
     }
@@ -367,6 +440,7 @@ private:
         LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);std::string e;
         // Wait for a valid PMT before opening the shared physical device.
         while(!shutdown_){
+            promoteWaiting(ciNow());
             bool have=false;
             for(auto& c:clients()){
                 if(c->stop||c->failed){remove(c);continue;}
@@ -383,6 +457,7 @@ private:
             {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();}
             const auto until=ciNow()+15000;
             while(!shutdown_&&ciNow()<until){
+                promoteWaiting(ciNow());
                 bool wanted=false;
                 for(auto& c:clients()){
                     if(c->stop||c->failed){remove(c);continue;}
@@ -418,6 +493,7 @@ private:
                 if(!selected)selectedPrograms_.erase(c->sid);
                 if(releaseNeeded(c,selected)&&cam.canChange())cam.stopProgram(c->sid);
             }
+            promoteWaiting(now);
             // Stable first live consumer is the PMT authority for each SID.
             // Other consumers may join only after their local PMT matches it.
             std::map<std::uint16_t,std::shared_ptr<CamClient>> leaders;
