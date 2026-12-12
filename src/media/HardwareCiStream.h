@@ -437,6 +437,8 @@ public:
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
         if(c->stop||c->failed||c->detached){e="CAM consumer no longer active";return false;}
+        const auto range=clients_.equal_range(c->sid);
+        if(std::any_of(range.first,range.second,[&](const auto& item){return item.second==c;})||std::any_of(waiting_.begin(),waiting_.end(),[&](const auto& item){return item.client==c;})){e="CAM consumer already attached";return false;}
         if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
         const bool releasing=releasing_.count(c->sid)!=0;
         const bool protectedCapacity=admission_.reserve()>0&&admission_.size()>=limit_-admission_.reserve();
