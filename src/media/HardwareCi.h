@@ -83,14 +83,18 @@ inline void linkCapability(Json::Value& v,bool link,unsigned slots){
     v["control_supported"]=false;
     v["hardware_verified"]=false;
     v["ci_plus_supported"]=false;
+    v["ci_plus_authentication_implemented"]=false;
+    v["ci_plus_module_identification"]="unverified";
+    v["capability_source"]="linux_ca_get_cap";
     v["control_status"]=v["experimental_link_control"].asBool()?"experimental_link_backend":"unsupported_link_capability";
 }
 inline Json::Value inventory(){
     Json::Value result(Json::objectValue);result["devices"]=Json::Value(Json::arrayValue);
     result["control_supported"]=false;result["experimental_link_control"]=true;result["ci_plus_supported"]=false;
+    result["ci_plus_authentication_implemented"]=false;result["capability_source"]="passive_inventory";
     for(const auto& d:devices()){
         Json::Value v(Json::objectValue);v["adapter"]=d.adapter;v["device"]=d.index;v["path"]=d.path;
-        v["diagnostics"]=diagnosticMetadata(d);v["status"]="detected";result["devices"].append(v);
+        v["diagnostics"]=diagnosticMetadata(d);v["status"]="detected";v["ci_plus_module_identification"]="unverified";v["slot_capabilities_observed"]=false;result["devices"].append(v);
     }
     return result;
 }
