@@ -31,13 +31,13 @@ public:
     void initialize(const std::filesystem::path& directory){
         std::lock_guard<std::mutex> l(mutex_);path_=directory/"hardware-ci-history.json";days_=retention(std::getenv("DVBSTREAMER5_CAM_HISTORY_DAYS"));
         std::error_code ec;auto size=std::filesystem::file_size(path_,ec);
-        if(ec)return;
-        if(size>maxBytes){error_="archive too large";return;}
+        if(ec){std::error_code existsError;const bool exists=std::filesystem::exists(path_,existsError);if(exists||existsError){error_="archive unreadable";loadBlocked_=true;}return;}
+        if(size>maxBytes){error_="archive too large";loadBlocked_=true;return;}
         std::ifstream in(path_);Json::Value root;Json::CharReaderBuilder reader;std::string error;
         reader["rejectDupKeys"]=true;reader["failIfExtra"]=true;
         if(!in||!Json::parseFromStream(reader,in,&root,&error)||!root.isObject()||
            !root["version"].isInt()||root["version"].asInt()!=1||!root["buckets"].isArray()||!root["events"].isArray()||
-           root["buckets"].size()>maxBuckets||root["events"].size()>maxEvents){error_="invalid archive";return;}
+           root["buckets"].size()>maxBuckets||root["events"].size()>maxEvents){error_="invalid archive";loadBlocked_=true;return;}
         for(const auto& b:root["buckets"]){
             if(!b.isObject()||!b["slot"].isString()||b["slot"].asString().size()>16||!b["hour"].isUInt64()||!b["observed_s"].isUInt64()||!b["ready_s"].isUInt64()||b["ready_s"].asUInt64()>b["observed_s"].asUInt64()||b["observed_s"].asUInt64()>3600||b["hour"].asUInt64()%3600!=0)continue;
             Json::Value clean(Json::objectValue);for(const char* k:{"slot","hour","observed_s","ready_s"})clean[k]=b[k];buckets_.append(clean);
@@ -90,7 +90,7 @@ public:
     }
     void persist(){
         Json::Value root(Json::objectValue);std::filesystem::path path;
-        {std::lock_guard<std::mutex> l(mutex_);if(path_.empty())return;path=path_;root["version"]=1;root["buckets"]=buckets_;root["events"]=events_;}
+        {std::lock_guard<std::mutex> l(mutex_);if(path_.empty()||loadBlocked_)return;path=path_;root["version"]=1;root["buckets"]=buckets_;root["events"]=events_;}
         Json::StreamWriterBuilder writer;writer["indentation"]="";auto data=Json::writeString(writer,root);
         bool ok=false;
         if(data.size()<=maxBytes){
@@ -107,7 +107,7 @@ public:
 private:
     struct Previous{std::uint64_t at;bool ready;std::string state;};
     static constexpr unsigned maxBuckets=32768,maxEvents=4096,maxBytes=8*1024*1024;
-    mutable std::mutex mutex_;std::filesystem::path path_;unsigned days_=30;std::string error_;
+    mutable std::mutex mutex_;std::filesystem::path path_;unsigned days_=30;std::string error_;bool loadBlocked_=false;
     Json::Value buckets_=Json::Value(Json::arrayValue),events_=Json::Value(Json::arrayValue);
     std::map<std::string,Previous> previous_;
     void addBucket(const std::string& key,std::uint64_t hour,std::uint64_t seconds,bool ready){
