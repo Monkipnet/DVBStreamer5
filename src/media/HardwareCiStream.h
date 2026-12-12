@@ -131,6 +131,7 @@ inline Json::Value camInformation(const session::Info& info,bool ready,unsigned 
 struct CamClient {
     explicit CamClient(std::uint16_t id):sid(id),table(id){}
     const std::uint16_t sid;ProgramTable table;mutable std::mutex mutex;
+    int priority=-1,waitSeconds=-1; // immutable after construction by StreamCam
     Bytes selected;ScramblingSample sample;unsigned clearRun=0;
     std::atomic<bool> stop{false},failed{false},forward{false},detached{false};
     std::string status="waiting_pmt",error;
@@ -253,7 +254,8 @@ inline unsigned camSidPriority(std::uint16_t sid){
 }
 struct CamWaitEntry {
     std::shared_ptr<CamClient> client;unsigned priority=1;std::uint64_t since=0;
-    bool expired(std::uint64_t now)const{return now>=since&&now-since>=30000;}
+    std::uint64_t timeoutMs=30000;
+    bool expired(std::uint64_t now)const{return now>=since&&now-since>=timeoutMs;}
     unsigned effective(std::uint64_t now)const{
         return std::min(2U,priority+static_cast<unsigned>(std::min<std::uint64_t>(2,now>=since?(now-since)/10000:0)));
     }
@@ -355,13 +357,14 @@ public:
         }
         if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e)){
             if(automaticCaids){e="CAM automatic admission unavailable";return false;}
-            if(!camWaitEnabled()||!thread_.joinable()||waiting_.size()>=64){
+            const auto wait=c->waitSeconds<0?(camWaitEnabled()?30:0):c->waitSeconds;
+            if(!wait||!thread_.joinable()||waiting_.size()>=64){
                 if(releasing)e="CAM service release pending";
                 else if(waitTurn)e="CAM requests waiting";
                 return false;
             }
             {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_cam_capacity";}
-            waiting_.push_back({c,camSidPriority(c->sid),ciNow()});
+            waiting_.push_back({c,c->priority<0?camSidPriority(c->sid):static_cast<unsigned>(c->priority),ciNow(),static_cast<std::uint64_t>(wait)*1000});
             e.clear();return true;
         }
         c->attachedAt=ciNow();clients_.emplace(c->sid,c);
@@ -384,7 +387,7 @@ public:
     Json::Value mmiStatus()const{
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
-        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
+        {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
     }
     CamCandidate candidate(const std::string& tune,std::uint16_t sid)const{
@@ -607,8 +610,12 @@ private:
 };
 class StreamCam {
 public:
-    StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1,unsigned slot=0):
-        adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),slot_(slot),c_(std::make_shared<CamClient>(sid)){}
+    StreamCam(int adapter,int device,std::uint16_t sid,std::string tune={},unsigned limit=1,unsigned slot=0,
+              std::string assignment="inherit",int priority=-1,int waitSeconds=-1):
+        adapter_(adapter),device_(device),tune_(std::move(tune)),limit_(std::clamp(limit,1U,16U)),slot_(slot),c_(std::make_shared<CamClient>(sid)),
+        assignmentMode_(assignment=="auto"||assignment=="inherit"?std::move(assignment):"manual"){
+        c_->priority=std::clamp(priority,-1,2);c_->waitSeconds=std::clamp(waitSeconds,-1,120);
+    }
     // Never open a device, reserve capacity or move an existing stream.
     static Json::Value recommendCam(int adapter,const std::string& tune,std::uint16_t sid,const std::vector<std::uint16_t>& caids){
         std::vector<std::shared_ptr<CamDeviceWorker>> workers;
@@ -650,7 +657,7 @@ public:
         c_->onFailure=std::move(onFailure);
         // The shared DVB subscriber is already running. Never wait with the
         // registry or client mutex held; no hardware I/O on the subscriber.
-        if(camAutoAssignmentEnabled()){
+        if(assignmentMode_=="auto"||(assignmentMode_=="inherit"&&camAutoAssignmentEnabled())){
             bool available=false;
             {std::lock_guard<std::mutex> lock(registryMutex());
              for(const auto& item:registry())if(std::get<0>(item.first)==adapter_)
@@ -718,12 +725,13 @@ public:
         v["clear_packets"]=Json::UInt64(c_->sample.clear);v["scrambled_packets"]=Json::UInt64(c_->sample.scrambled);
         v["recovery_attempts"]=Json::UInt64(c_->recoveryAttempts);v["scrambling_relapses"]=Json::UInt64(c_->scramblingRelapses);
         v["adapter"]=adapter_;v["device"]=device_;v["sid"]=c_->sid;
-        v["cam_information"]=c_->information;v["cam_assignment"]=assignment_;
+        v["cam_information"]=c_->information;v["cam_assignment"]=assignment_;v["assignment_mode"]=assignmentMode_;v["priority"]=c_->priority;v["wait_seconds"]=c_->waitSeconds;
         v["forwarding"]=forwarding();v["service_limit"]=limit_;v["slot"]=slot_;return v;
     }
 private:
     int adapter_,device_;std::string tune_;unsigned limit_,slot_;std::shared_ptr<CamClient> c_;
     std::shared_ptr<CamDeviceWorker> worker_;
+    const std::string assignmentMode_;
     std::string assignment_="manual"; // protected by c_->mutex
     using Registry=std::map<std::tuple<int,int,unsigned>,std::weak_ptr<CamDeviceWorker>>;
     static Registry& registry(){static Registry r;return r;}
