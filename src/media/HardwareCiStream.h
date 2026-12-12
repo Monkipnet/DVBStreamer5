@@ -1,5 +1,6 @@
 #pragma once
 #include "media/HardwareCiLinuxLink.h"
+#include "media/HardwareCiSlotPolicy.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -199,6 +200,9 @@ inline bool mmiProxyPolicy(bool configured,bool loopback,bool verifiedIngress,co
     return configured&&loopback&&verifiedIngress&&scheme=="https";
 }
 inline bool mmiSlotConfigured(int adapter,int device,unsigned slot){
+    auto& policy=CentralSlotPolicy::instance();SlotPolicy entry;
+    if(!policy.valid())return false;
+    if(policy.lookup(adapter,device,slot,entry))return entry.mmi;
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_MMI_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
 }
@@ -220,6 +224,7 @@ inline unsigned camReserveForSlot(const std::string& list,int adapter,int device
     return result;
 }
 inline unsigned camConfiguredReserve(int adapter,int device,unsigned slot){
+    SlotPolicy entry;if(CentralSlotPolicy::instance().lookup(adapter,device,slot,entry))return entry.reserve;
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_RESERVED_CAPACITY");return p?std::string(p):std::string();}();
     return camReserveForSlot(configured,adapter,device,slot);
 }
@@ -251,6 +256,9 @@ inline std::vector<CamCandidate> rankCamCandidates(std::vector<CamCandidate> can
     return candidates;
 }
 inline bool camRouteAllowed(int adapter,int device,unsigned slot){
+    auto& policy=CentralSlotPolicy::instance();SlotPolicy entry;
+    if(!policy.valid())return false;
+    if(policy.lookup(adapter,device,slot,entry))return entry.route;
     static const std::string configured=[](){const char* p=std::getenv("DVBSTREAMER5_CAM_ROUTING_SLOTS");return p?std::string(p):std::string();}();
     return mmiSlotAllowed(configured,adapter,device,slot);
 }
@@ -739,6 +747,10 @@ public:
             {std::lock_guard<std::mutex> l(c_->mutex);assignment_=available?"manual_fallback_no_eligible_cam":"manual_fallback_no_active_cam";}
         }
         std::lock_guard<std::mutex> lock(registryMutex());
+        SlotPolicy policy;
+        if(CentralSlotPolicy::instance().lookup(adapter_,device_,slot_,policy)){
+            std::lock_guard<std::mutex> state(c_->mutex);limit_=policy.limit;
+        }
         auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
         if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_,mmiSlotConfigured(adapter_,device_,slot_));entry=worker;}
         if(!worker->attach(c_,tune_,limit_,error))return false;
