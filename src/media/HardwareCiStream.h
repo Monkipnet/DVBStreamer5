@@ -324,7 +324,7 @@ public:
         const bool releasing=releasing_.count(c->sid)!=0;
         const bool waitTurn=!waiting_.empty()&&!admission_.consumers(c->sid);
         if(releasing||waitTurn||!admission_.add(tune,limit,c->sid,e)){
-            if(!camWaitEnabled()||clients_.empty()||waiting_.size()>=64){
+            if(!camWaitEnabled()||!thread_.joinable()||waiting_.size()>=64){
                 if(releasing)e="CAM service release pending";
                 else if(waitTurn)e="CAM requests waiting";
                 return false;
@@ -463,7 +463,7 @@ private:
                     if(c->stop||c->failed){remove(c);continue;}
                     wanted=true;
                 }
-                if(!wanted)return false;
+                if(!wanted){promoteWaiting(ciNow());if(!count())return false;}
                 controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);
                 if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow()))return true;
                 link.close();
