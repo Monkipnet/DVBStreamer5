@@ -1981,6 +1981,24 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                 }
                 Json::StreamWriterBuilder writer;writer["indentation"]="";
                 res.body()=Json::writeString(writer,reply);
+            } else if (target == "/api/hardware-ci/slot-policy") {
+                res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
+                Json::Value input,reply(Json::objectValue);Json::CharReaderBuilder reader;std::string error;
+                reader["rejectDupKeys"]=true;reader["failIfExtra"]=true;
+                std::istringstream body(req.body());
+                if(apiKeyAttempt||!isPanelSessionAuthorized(req)||req["X-Requested-With"]!="DVBStreamer5"){
+                    res.result(http::status::forbidden);reply["error"]="Active administrator panel session required";
+                }else if(req.body().size()>65536||!Json::parseFromStream(reader,body,&input,&error)||!input.isObject()||!input["action"].isString()){
+                    res.result(http::status::bad_request);reply["error"]="Invalid slot policy request";
+                }else if(input["action"].asString()=="read")reply=configManager.hardwareCiPolicySnapshot();
+                else if(input["action"].asString()=="save"){
+                    if(!input["maintenance_confirmed"].isBool()||!input["maintenance_confirmed"].asBool()||!input["expected"].isArray()){
+                        res.result(http::status::bad_request);reply["error"]="Explicit confirmation and previous snapshot required";
+                    }else if(!configManager.saveHardwareCiPolicy(input["entries"],input["expected"],error)){
+                        res.result(http::status::bad_request);reply["error"]=error;
+                    }else reply=configManager.hardwareCiPolicySnapshot();
+                }else{res.result(http::status::bad_request);reply["error"]="Unknown action";}
+                Json::StreamWriterBuilder writer;res.body()=Json::writeString(writer,reply);
             } else if (target == "/api/hardware-ci/allocation/status") {
                 res.set(http::field::content_type,"application/json");res.set(http::field::cache_control,"no-store");
                 Json::Value reply(Json::objectValue);
