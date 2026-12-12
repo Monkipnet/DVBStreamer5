@@ -77,10 +77,11 @@ int main(){
     check(admission.add("adapter0:frontend0|RF",2,42,error),"reserve first");
     check(!admission.add("other RF",2,43,error),"reject another transponder");
     check(!admission.add("adapter0:frontend0|RF",1,43,error),"reject inconsistent limit");
-    check(!admission.add("adapter0:frontend0|RF",2,42,error),"duplicate SID");
+    check(admission.add("adapter0:frontend0|RF",2,42,error)&&admission.size()==1&&admission.consumers(42)==2,"shared SID consumes one slot");
     check(admission.add("adapter0:frontend0|RF",2,43,error),"reserve second");
     check(!admission.add("adapter0:frontend0|RF",2,44,error),"reservation capacity");
-    admission.remove(42);check(admission.add("adapter0:frontend0|RF",2,44,error),"reuse reservation");
+    admission.remove(42);check(admission.consumers(42)==1&&!admission.add("adapter0:frontend0|RF",2,44,error),"remaining owner retains reservation");
+    admission.remove(42);check(admission.add("adapter0:frontend0|RF",2,44,error),"reuse reservation after last consumer");
     ScramblingSample sample;std::array<std::uint8_t,188> packet{};packet[0]=0x47;packet[1]=1;packet[3]=0x90;
     sample.observe(packet.data(),packet.size(),{256});packet[3]=0x10;sample.observe(packet.data(),packet.size(),{256});
     sample.observe(packet.data(),3,{256});sample.observe(packet.data(),packet.size(),{257});
