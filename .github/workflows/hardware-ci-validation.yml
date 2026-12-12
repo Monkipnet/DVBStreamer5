@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-cam-config-v690-4
+      - ci-cam-reservation-v690-5
   workflow_dispatch:
 permissions:
   contents: read
@@ -98,7 +98,7 @@ jobs:
       - name: Upload experimental portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.690-linux-x86_64-experimental-v690-4
+          name: DVBStreamer5-10.8.690-linux-x86_64-experimental-v690-5
           path: |
             dist/DVBStreamer5-10.8.690-linux-x86_64.tar.gz
             dist/DVBStreamer5-10.8.690-linux-x86_64.tar.gz.sha256
