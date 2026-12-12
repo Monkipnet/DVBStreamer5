@@ -19,10 +19,10 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
 }
 int main(){
     CamIncidents incidents;
-    Json::Value monitor(Json::objectValue),cam(Json::objectValue),consumer(Json::objectValue);
-    cam["adapter"]=4;cam["device"]=0;cam["slot"]=0;cam["ready"]=false;
+    Json::Value monitor(Json::objectValue),incidentCam(Json::objectValue),consumer(Json::objectValue);
+    incidentCam["adapter"]=4;incidentCam["device"]=0;incidentCam["slot"]=0;incidentCam["ready"]=false;
     consumer["sid"]=42;consumer["forwarding"]=false;consumer["recovery_outage"]["active"]=true;consumer["recovery_outage"]["current_ms"]=0;
-    cam["consumers"].append(consumer);consumer["sid"]=43;cam["consumers"].append(consumer);monitor["slots"].append(cam);
+    incidentCam["consumers"].append(consumer);consumer["sid"]=43;incidentCam["consumers"].append(consumer);monitor["slots"].append(incidentCam);
     check(incidents.observe(monitor,100,10).empty(),"threshold suppresses initial alarm");
     check(incidents.observe(monitor,105,10).empty(),"threshold not reached");
     check(incidents.observe(monitor,110,10).size()==1,"one alert per slot");
@@ -82,6 +82,14 @@ int main(){
     budget.observe(true,62000);budget.observe(false,100000);budget.observe(true,120000);
     check(budget.cycles()==1,"unstable interval does not renew budget");
     check(CamRecoveryBudget::delayMs(0)==500&&CamRecoveryBudget::delayMs(100)==4000,"bounded backoff");
+    session::Info profile;
+    auto audit=auditCamProfile(profile,false,false);
+    check(audit["assessment"].asString()=="profile_not_observed"&&!audit["ci_plus_supported"].asBool(),"unknown profile cannot prove CI+");
+    profile.profileReceived=true;profile.moduleResources={session::ResourceManager,session::MmiResource,0xdeadbeef,0xdeadbeef};
+    audit=auditCamProfile(profile,true,true);
+    check(audit["unimplemented_module_resources"].size()==1&&audit["module_resources"].size()==3&&!audit["ci_plus_authentication_implemented"].asBool(),"unsupported resources reported not negotiated");
+    check(auditCamProfile(profile,true,false)["unimplemented_module_resources"].size()==2,"MMI opt-in evidence");
+    check(StreamCam::compatibilityReport()["passive_only"].asBool(),"passive compatibility report");
     session::Info info;
     info.application.received=true;info.application.manufacturer=123;info.application.menuText={65,0xff,66};
     info.caids={0x604,0x500};info.caReceived=true;
