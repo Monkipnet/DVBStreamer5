@@ -18,6 +18,7 @@ int main(){
     Json::Value cap(Json::objectValue);
     linkCapability(cap,true,1);
     check(cap["experimental_link_control"].asBool()&&!cap["control_supported"].asBool()&&!cap["hardware_verified"].asBool(),"experimental link distinct from verified control");
+    check(!cap["ci_plus_authentication_implemented"].asBool()&&cap["ci_plus_module_identification"].asString()=="unverified","link capability does not prove CI+");
     linkCapability(cap,true,0);check(!cap["experimental_link_control"].asBool(),"zero slots");
     linkCapability(cap,true,33);check(!cap["experimental_link_control"].asBool(),"too many slots");
     linkCapability(cap,false,1);check(!cap["experimental_link_control"].asBool(),"unsupported interface");
