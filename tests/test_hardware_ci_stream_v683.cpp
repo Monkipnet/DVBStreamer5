@@ -17,6 +17,14 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamOutage duration;
+    duration.begin(false,100);check(!duration.active(),"startup is not outage");
+    duration.begin(true,200);duration.begin(true,500);
+    check(duration.current(1200)==1000,"retries preserve original start");
+    duration.restored(1500);duration.restored(1600);
+    check(duration.snapshot(1600)["completed_count"].asUInt64()==1&&duration.snapshot(1600)["last_ms"].asUInt64()==1300,"single completed outage");
+    duration.begin(true,2000);duration.restored(2500);
+    check(duration.snapshot(2600)["completed_total_ms"].asUInt64()==1800&&duration.snapshot(2600)["max_ms"].asUInt64()==1300,"outage totals and max");
     CamRecoveryBudget budget;
     check(budget.begin(100)&&budget.begin(200)&&budget.begin(300)&&!budget.begin(400),"three recovery cycles");
     budget.observe(true,1000);budget.observe(true,60999);check(budget.cycles()==3,"not yet stable");
@@ -72,6 +80,16 @@ int main(){
     check(t.pmt()==pmt&&t.pids()==std::vector<std::uint16_t>{256},"split PMT assembled");
     auto changed=section({0,0,0,0,1,0xc3,0,0,0,42,0xe1,0x11});
     a=packet(0,1,true,changed);t.push(a.data());check(t.pmt().empty(),"PAT remap invalidates PMT");
+    CamClient recovered(42),peer(42),other(43);
+    for(auto* c:{&recovered,&peer,&other}){c->forward=true;c->selected=pmt;c->clearRun=20;}
+    recovered.table.push(packet(0,0,true,pat).data());
+    recovered.table.push(packet(0x110,0,true,pmt).data());
+    recovered.invalidateSelection();peer.invalidateSelection();
+    check(!recovered.forwarding()&&!peer.forwarding()&&other.forwarding(),"affected consumers closed, independent consumer untouched");
+    check(recovered.table.pmt().empty()&&recovered.selected.empty()&&recovered.clearRun==0&&recovered.outage.active(),"fresh PMT and clear evidence required");
+    recovered.table.push(packet(0,0,true,pat).data());
+    recovered.table.push(packet(0x110,0,true,pmt).data());
+    check(recovered.table.pmt()==pmt&&!recovered.forwarding(),"fresh PMT alone cannot open forwarding");
     StreamCam cam(-1,-1,42);
     check(cam.snapshot()["status"].asString()=="waiting_pmt"&&!cam.forwarding(),"initial state");
     cam.requestStop();check(!cam.observe(a.data(),a.size()),"stopped observer");
