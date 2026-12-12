@@ -143,6 +143,7 @@ struct CamClient {
     void invalidateSelection(){
         std::lock_guard<std::mutex> l(mutex);
         forward=false;selected.clear();sample=ScramblingSample{};clearRun=0;selectionAt=0;
+        table=ProgramTable(sid);missingSince=0;
         information=camInformation(session::Info{},false,0,false);
         status="recovering_cam";++recoveryAttempts;
     }
@@ -372,6 +373,24 @@ inline Json::Value mmiPublicState(const ServiceController& cam){
     v["menu_pending"]=m.pending;v["list"]=m.list;v["choice_count"]=static_cast<unsigned>(m.choices.size());
     return v;
 }
+// Retry budget is per worker. Only sustained ready time renews the budget.
+class CamRecoveryBudget {
+public:
+    bool begin(std::uint64_t now){
+        ready_=false;stableSince_=0;
+        if(cycles_>=3)return false;
+        ++cycles_;return true;
+    }
+    void observe(bool ready,std::uint64_t now){
+        if(!ready){ready_=false;stableSince_=0;return;}
+        if(!ready_){ready_=true;stableSince_=now;}
+        if(now>=stableSince_&&now-stableSince_>=60000)cycles_=0;
+    }
+    unsigned cycles()const{return cycles_;}
+    static unsigned delayMs(unsigned failures){return 500U<<std::min(failures,3U);}
+private:
+    unsigned cycles_=0;bool ready_=false;std::uint64_t stableSince_=0;
+};
 class CamDeviceWorker {
 public:
     CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
@@ -431,7 +450,7 @@ public:
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
         {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["priority_reserve"]=admission_.reserve();v["route_allowed"]=camRouteAllowed(adapter_,device_,slot_);v["ready"]=allocationReady_&&!dead_&&!shutdown_;
-         v["last_admission_error"]=lastAdmissionError_;v["services"]=Json::Value(Json::arrayValue);
+         v["last_admission_error"]=lastAdmissionError_;v["recovery_state"]=recoveryState_;v["last_link_failure"]=lastLinkFailure_;v["last_link_error"]=lastLinkError_;v["recovery_cycles"]=recoveryCycles_;v["reconnect_attempts"]=Json::UInt64(reconnectAttempts_);v["services"]=Json::Value(Json::arrayValue);
          for(const auto& item:admission_.services()){Json::Value service(Json::objectValue);service["sid"]=item.first;service["consumers"]=item.second;v["services"].append(service);}
          v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
         return v;
@@ -453,6 +472,8 @@ private:
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::string lastAdmissionError_; // mutex_
+    std::string recoveryState_="waiting_pmt",lastLinkFailure_="none",lastLinkError_; // mutex_
+    unsigned recoveryCycles_=0;std::uint64_t reconnectAttempts_=0; // mutex_
     std::vector<CamWaitEntry> waiting_; // mutex_
     std::map<std::uint16_t,bool> releasing_; // protected by mutex_
     std::map<std::uint16_t,Bytes> selectedPrograms_; // worker thread only
@@ -484,7 +505,7 @@ private:
         }
         releasing_[c->sid]=true;return true;
     }
-    void promoteWaiting(std::uint64_t now){
+    void promoteWaiting(std::uint64_t now,bool allowPromotion=true){
         std::vector<std::shared_ptr<CamClient>> expired;
         {
             std::lock_guard<std::mutex> l(mutex_);
@@ -496,6 +517,7 @@ private:
                     it=waiting_.erase(it);
                 }else ++it;
             }
+            if(allowPromotion){
             std::stable_sort(waiting_.begin(),waiting_.end(),[&](const auto& a,const auto& b){return camWaitBefore(a,b,admission_,now);});
             for(auto it=waiting_.begin();it!=waiting_.end();){
                 auto c=it->client;std::string error;
@@ -504,13 +526,14 @@ private:
                 {std::lock_guard<std::mutex> state(c->mutex);c->status="waiting_pmt";}
                 it=waiting_.erase(it);
             }
+            }
         }
         condition_.notify_all();
         for(auto& c:expired)c->fail("CAM capacity wait timeout");
     }
     void failAll(const std::string& why){
         std::vector<std::shared_ptr<CamClient>> v;
-        {std::lock_guard<std::mutex> l(mutex_);dead_=true;mailbox_.enable(false);
+        {std::lock_guard<std::mutex> l(mutex_);dead_=true;recoveryState_="failed";mailbox_.enable(false);
             for(auto& p:clients_){v.push_back(p.second);p.second->detached=true;}
             clients_.clear();admission_.clear();releasing_.clear();allocationReady_=false;allocationCaids_.clear();for(auto& item:waiting_){item.client->detached=true;v.push_back(item.client);}waiting_.clear();}
         condition_.notify_all();
@@ -532,39 +555,55 @@ private:
             if(have)break;sleep();
         }
         if(shutdown_)return;
-        auto reconnect=[&](){
+        CamRecoveryBudget budget;
+        auto recordFailure=[&](){
+            std::lock_guard<std::mutex> l(mutex_);
+            allocationReady_=false;allocationCaids_.clear();recoveryState_="recovering";
+            lastLinkFailure_=ciLinkFailureName(link.failure());lastLinkError_=e;
+        };
+        auto reconnect=[&](bool recovery){
             mailbox_.enable(false);
             link.close();selectedPrograms_.clear();
-            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();}
-            const auto until=ciNow()+15000;
-            while(!shutdown_&&ciNow()<until){
-                promoteWaiting(ciNow());
-                bool wanted=false;
-                for(auto& c:clients()){
-                    if(c->stop||c->failed){remove(c);continue;}
-                    wanted=true;
-                }
-                if(!wanted){promoteWaiting(ciNow());if(!count())return false;}
+            {std::lock_guard<std::mutex> l(mutex_);releasing_.clear();allocationReady_=false;allocationCaids_.clear();recoveryState_=recovery?"recovering":"connecting";}
+            const auto until=ciNow()+(recovery?60000:15000);
+            auto housekeeping=[&](){
+                for(auto& c:clients())if(c->stop||c->failed)remove(c);
+                promoteWaiting(ciNow(),!count());
+                return count()!=0;
+            };
+            for(unsigned attempt=0;attempt<32&&!shutdown_&&ciNow()<until;++attempt){
+                if(!housekeeping())return false;
+                {std::lock_guard<std::mutex> l(mutex_);++reconnectAttempts_;}
                 controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);
-                if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow()))return true;
-                link.close();
-                for(unsigned i=0;i<25&&!shutdown_;++i)sleep();
+                if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow())){
+                    std::lock_guard<std::mutex> l(mutex_);recoveryState_="discovering";return true;
+                }
+                recordFailure();link.close();
+                if(link.failure()==CiLinkFailure::Unsupported)return false;
+                const auto next=std::min<std::uint64_t>(until,ciNow()+CamRecoveryBudget::delayMs(attempt));
+                while(!shutdown_&&ciNow()<next){
+                    if(!housekeeping())return false;
+                    sleep();
+                }
             }
             return false;
         };
-        if(!reconnect()){failAll(e.empty()?"CAM start failed":e);return;}
-        unsigned recoveries=0;MmiIdleTimer idle;
+        if(!reconnect(false)){failAll(e.empty()?"CAM start failed":e);return;}
+        MmiIdleTimer idle;
         while(!shutdown_){
             if(!link.pump(*controller,ciNow(),e)){
-                mailbox_.enable(false);idle.observe(false,ciNow());
+                recordFailure();mailbox_.enable(false);idle.observe(false,ciNow());
                 for(auto& c:clients())c->invalidateSelection();
                 link.close();
-                if(++recoveries>3||!reconnect()){failAll(e.empty()?"CAM recovery exhausted":e);return;}
+                const bool allowed=budget.begin(ciNow());
+                {std::lock_guard<std::mutex> l(mutex_);recoveryCycles_=budget.cycles();}
+                if(!allowed||!reconnect(true)){failAll("CAM recovery exhausted: "+e);return;}
                 continue;
             }
             auto& cam=*controller;
-            {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;}
-            const auto now=ciNow();
+            const auto now=ciNow();budget.observe(cam.ready(),now);
+            {std::lock_guard<std::mutex> l(mutex_);allocationReady_=cam.ready();allocationCaids_=cam.info().caids;
+             recoveryState_=cam.ready()?"ready":"discovering";recoveryCycles_=budget.cycles();}
             auto list=clients();
             // Releases have priority over additions/updates. No service is
             // removed from admission until its CA_PMT release is acknowledged.
@@ -574,7 +613,7 @@ private:
                 if(!selected)selectedPrograms_.erase(c->sid);
                 if(releaseNeeded(c,selected)&&cam.canChange())cam.stopProgram(c->sid);
             }
-            promoteWaiting(now);
+            promoteWaiting(now,cam.ready()||!count());
             // Stable first live consumer is the PMT authority for each SID.
             // Other consumers may join only after their local PMT matches it.
             std::map<std::uint16_t,std::shared_ptr<CamClient>> leaders;
