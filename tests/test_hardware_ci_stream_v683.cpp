@@ -17,6 +17,13 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamRecoveryBudget budget;
+    check(budget.begin(100)&&budget.begin(200)&&budget.begin(300)&&!budget.begin(400),"three recovery cycles");
+    budget.observe(true,1000);budget.observe(true,60999);check(budget.cycles()==3,"not yet stable");
+    budget.observe(true,61000);check(budget.cycles()==0&&budget.begin(61001),"stable CAM renews budget");
+    budget.observe(true,62000);budget.observe(false,100000);budget.observe(true,120000);
+    check(budget.cycles()==1,"unstable interval does not renew budget");
+    check(CamRecoveryBudget::delayMs(0)==500&&CamRecoveryBudget::delayMs(100)==4000,"bounded backoff");
     session::Info info;
     info.application.received=true;info.application.manufacturer=123;info.application.menuText={65,0xff,66};
     info.caids={0x604,0x500};info.caReceived=true;
