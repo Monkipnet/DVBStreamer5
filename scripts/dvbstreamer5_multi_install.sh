@@ -92,7 +92,7 @@ PY
     cp -a -- "/etc/systemd/system/$unit" "$backup/service"
     systemctl stop "$unit"
   fi
-  for item in bin lib web ca-plugins etc tls run.sh updater.sh uninstall.sh VERSION PORTABILITY.txt BUNDLE-INFO.txt SHA256SUMS scripts oscam-mini; do
+  for item in bin lib web ca-plugins etc tls run.sh updater.sh uninstall.sh VERSION PORTABILITY.txt BUNDLE-INFO.txt SHA256SUMS docs scripts oscam-mini; do
     [[ -e "$BUNDLE/$item" ]] || continue
     rm -rf -- "$dir/$item"
     cp -a -- "$BUNDLE/$item" "$dir/$item"
