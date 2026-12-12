@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(ps -p 1 -o comm=)" = systemd
-          sudo python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.695-linux-x86_64" | tee /tmp/rc1-installation.log
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/test_hardware_ci_installation_v695_1.py "$PWD/dist/DVBStreamer5-10.8.695-linux-x86_64" | tee /tmp/rc1-installation.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
