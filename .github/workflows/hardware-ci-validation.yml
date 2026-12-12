@@ -2,7 +2,7 @@ name: Hardware CI cumulative validation
 on:
   push:
     branches:
-      - ci-mmi-portable-v689-6-4
+      - ci-multi-service-v690
   workflow_dispatch:
 permissions:
   contents: read
@@ -92,14 +92,14 @@ jobs:
             echo "::warning::oscam-mini unavailable; portable bundle will not require it"
           fi
           bash scripts/make_portable_linux_bundle.sh "${args[@]}"
-          (cd dist && sha256sum -c DVBStreamer5-10.8.689-linux-x86_64.tar.gz.sha256)
-          test -x dist/DVBStreamer5-10.8.689-linux-x86_64/bin/tsdecrypt
-          test -s dist/DVBStreamer5-10.8.689-linux-x86_64/bin/tsdecrypt.bin
+          (cd dist && sha256sum -c DVBStreamer5-10.8.690-linux-x86_64.tar.gz.sha256)
+          test -x dist/DVBStreamer5-10.8.690-linux-x86_64/bin/tsdecrypt
+          test -s dist/DVBStreamer5-10.8.690-linux-x86_64/bin/tsdecrypt.bin
       - name: Upload experimental portable bundle
         uses: actions/upload-artifact@v4
         with:
-          name: DVBStreamer5-10.8.689-linux-x86_64-experimental
+          name: DVBStreamer5-10.8.690-linux-x86_64-experimental
           path: |
-            dist/DVBStreamer5-10.8.689-linux-x86_64.tar.gz
-            dist/DVBStreamer5-10.8.689-linux-x86_64.tar.gz.sha256
+            dist/DVBStreamer5-10.8.690-linux-x86_64.tar.gz
+            dist/DVBStreamer5-10.8.690-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
