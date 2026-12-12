@@ -17,6 +17,7 @@
 #include "AppVersion.h"
 #include "media/HardwareCiStream.h"
 #include "media/HardwareCiArchive.h"
+#include "media/HardwareCiQualification.h"
 
 // Process composition: load durable configuration, apply fail-open host networking,
 // initialize CA/notifications/stream orchestration, start the HTTP control plane,
@@ -63,7 +64,11 @@ int main() {
     using namespace dvbstreamer5::media::hardware_ci;
     const char* camAlertEnv=std::getenv("DVBSTREAMER5_CAM_TELEGRAM");
     const bool camAlerts=camAlertEnv&&std::string(camAlertEnv)=="1";
-    CamArchiveCollector camArchive(configManager.configDirectory(),[]{return StreamCam::monitoringReport();},
+    CamArchiveCollector camArchive(configManager.configDirectory(),[&streamManager]{
+        auto& q=CamQualification::instance();const auto now=CamQualification::clock();
+        if(q.active(now))q.observe(streamManager.hardwareCiQualificationSnapshot(),now);
+        return StreamCam::monitoringReport();
+    },
         [&notifier,camAlerts](const std::string& message){if(camAlerts)notifier.sendMessage(message);});
 
     boost::asio::io_context ioc;
