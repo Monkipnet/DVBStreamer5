@@ -17,6 +17,16 @@ static std::array<std::uint8_t,188> packet(int pid,int cc,bool start,const Bytes
     std::copy(bytes.begin(),bytes.end(),a.begin()+at);return a;
 }
 int main(){
+    CamHistory history;
+    history.observe(1000,true,1,2,0,"ready","none");
+    history.observe(6000,false,1,2,1,"recovering","module_missing");
+    history.observe(11000,true,2,2,0,"ready","module_missing");
+    auto report=history.snapshot();
+    check(report["observed_ms"].asUInt64()==10000&&report["ready_ms"].asUInt64()==5000,"observed readiness intervals");
+    check(report["events"].size()==3&&report["samples"].size()==3,"history transitions and samples");
+    for(unsigned i=0;i<200;++i)history.observe(16000+5000ULL*i,i%2,1,2,0,i%2?"ready":"recovering","none");
+    report=history.snapshot();check(report["events"].size()==64&&report["samples"].size()==120,"history bounded");
+    check(StreamCam::monitoringReport()["slots"].isArray(),"central diagnostic report");
     CamOutage duration;
     duration.begin(false,100);check(!duration.active(),"startup is not outage");
     duration.begin(true,200);duration.begin(true,500);
