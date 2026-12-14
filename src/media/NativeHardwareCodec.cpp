@@ -239,7 +239,8 @@ std::vector<std::uint8_t> makeVaapiH264Sps(
     int height,
     int alignedWidth,
     int alignedHeight,
-    std::uint32_t maxRefFrames) {
+    std::uint32_t maxRefFrames,
+    std::uint32_t timingScale) {
     H264VaapiBitWriter w;
     const auto profileIdc = vaapiH264ProfileIdc(profile);
 
@@ -278,7 +279,22 @@ std::vector<std::uint8_t> makeVaapiH264Sps(
             (alignedHeight - height) / 2));
     }
 
-    w.bit(false);
+    // Timing-only VUI; do not advertise unverified HRD or colour.
+    w.bit(timingScale != 0);
+    if (timingScale != 0) {
+        w.bit(false); // aspect_ratio_info_present_flag
+        w.bit(false); // overscan_info_present_flag
+        w.bit(false); // video_signal_type_present_flag
+        w.bit(false); // chroma_loc_info_present_flag
+        w.bit(true);  // timing_info_present_flag
+        w.bits(1000, 32);
+        w.bits(timingScale, 32);
+        w.bit(false); // fixed_frame_rate_flag
+        w.bit(false); // nal_hrd_parameters_present_flag
+        w.bit(false); // vcl_hrd_parameters_present_flag
+        w.bit(false); // pic_struct_present_flag
+        w.bit(false); // bitstream_restriction_flag
+    }
     return makeH264AnnexBNal(0x67, w.finish());
 }
 
@@ -475,8 +491,17 @@ public:
         const bool disableCabac = cabacAb && std::strcmp(cabacAb, "0") == 0;
         cabac_ = (profile_ == VAProfileH264High ||
                   profile_ == VAProfileH264Main) && !disableCabac;
+        const char* vuiAb = std::getenv("DVBSTREAMER5_VAAPI_H264_VUI");
+        const bool enableVui = vuiAb && std::strcmp(vuiAb, "1") == 0;
+        const auto timingScale = enableVui && std::isfinite(fps_) &&
+            fps_ >= 1.0 && fps_ <= 240.0
+            ? static_cast<std::uint32_t>(std::lround(fps_ * 2000.0)) : 0U;
         spsAnnexB_ = makeVaapiH264Sps(
-            profile_, width_, height_, alignedWidth_, alignedHeight_, refFrames_);
+            profile_, width_, height_, alignedWidth_, alignedHeight_, refFrames_,
+            timingScale);
+        std::cerr << "NATIVE VAAPI H264 VUI timing_scale=" << timingScale
+                  << " num_units_in_tick=" << (timingScale ? 1000 : 0)
+                  << std::endl;
         ppsAnnexB_ = makeVaapiH264Pps(cabac_);
 
         VASurfaceAttrib surfaceAttr{};
@@ -824,12 +849,32 @@ public:
         if (!frame.data.empty() && !isAnnexB(frame.data))
             frame.data.insert(frame.data.begin(), {0, 0, 0, 1});
 
+        // Preserve a leading driver AUD ahead of generated parameter sets.
+        const char* audAb = std::getenv("DVBSTREAMER5_VAAPI_H264_AUD");
+        const bool addAud = !(audAb && std::strcmp(audAb, "0") == 0);
+        std::size_t leadingAudEnd = 0;
+        if (isAnnexB(frame.data)) {
+            const std::size_t sc = frame.data[2] == 1 ? 3 : 4;
+            if (frame.data.size() > sc && (frame.data[sc] & 31U) == 9) {
+                leadingAudEnd = frame.data.size();
+                for (std::size_t i = sc + 1; i + 2 < frame.data.size(); ++i) {
+                    if (frame.data[i] == 0 && frame.data[i+1] == 0 &&
+                        (frame.data[i+2] == 1 || (i+3 < frame.data.size() &&
+                         frame.data[i+2] == 0 && frame.data[i+3] == 1))) {
+                        leadingAudEnd = i;
+                        break;
+                    }
+                }
+            }
+        }
         if (idr && !frame.data.empty()) {
             std::vector<std::uint8_t> au;
             au.reserve(
                 spsAnnexB_.size() +
                 ppsAnnexB_.size() +
                 frame.data.size());
+            au.insert(au.end(), frame.data.begin(),
+                      frame.data.begin() + leadingAudEnd);
             au.insert(
                 au.end(),
                 spsAnnexB_.begin(),
@@ -840,10 +885,15 @@ public:
                 ppsAnnexB_.end());
             au.insert(
                 au.end(),
-                frame.data.begin(),
+                frame.data.begin() + leadingAudEnd,
                 frame.data.end());
             frame.data.swap(au);
-
+        }
+        if (addAud && !frame.data.empty() && !hasH264NalType(frame.data, 9)) {
+            // primary_pic_type=7 (all slice types), rbsp_stop_one_bit=1.
+            frame.data.insert(frame.data.begin(), {0, 0, 0, 1, 0x09, 0xf0});
+        }
+        if (idr && !frame.data.empty()) {
             if (!startupLogged_) {
                 std::cerr
                     << "NATIVE VAAPI H264 startup"
