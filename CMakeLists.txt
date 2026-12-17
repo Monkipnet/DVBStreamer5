@@ -338,6 +338,41 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/src
 )
 
+
+option(DVBSTREAMER5_REQUIRE_PORTABLE_HW
+    "Require all portable hardware video backends" OFF)
+
+if(DVBSTREAMER5_REQUIRE_PORTABLE_HW)
+    if(NOT DVBSTREAMER5_ENABLE_VAAPI OR
+       NOT DVBSTREAMER5_VA_INCLUDE_DIR OR
+       NOT DVBSTREAMER5_VA_LIBRARY OR
+       NOT DVBSTREAMER5_VA_DRM_LIBRARY)
+        message(FATAL_ERROR "Portable requires VAAPI")
+    endif()
+
+    if(NOT DVBSTREAMER5_ENABLE_INTEL_QSV OR
+       NOT DVBSTREAMER5_VPL_INCLUDE_DIR OR
+       NOT DVBSTREAMER5_VPL_LIBRARY OR
+       NOT EXISTS "${DVBSTREAMER5_VPL_INCLUDE_DIR}/vpl/mfxvideo.h")
+        message(FATAL_ERROR "Portable requires Intel oneVPL/QSV")
+    endif()
+
+    if(NOT DVBSTREAMER5_ENABLE_NVENC OR
+       NOT DVBSTREAMER5_NVENC_INCLUDE_DIR OR
+       NOT EXISTS "${DVBSTREAMER5_NVENC_INCLUDE_DIR}/nvEncodeAPI.h")
+        message(FATAL_ERROR "Portable requires NVIDIA NVENC")
+    endif()
+
+    if(NOT DVBSTREAMER5_NVDEC_INCLUDE_DIR OR
+       NOT EXISTS "${DVBSTREAMER5_NVDEC_INCLUDE_DIR}/dynlink_cuda.h" OR
+       NOT EXISTS "${DVBSTREAMER5_NVDEC_INCLUDE_DIR}/dynlink_cuviddec.h" OR
+       NOT EXISTS "${DVBSTREAMER5_NVDEC_INCLUDE_DIR}/dynlink_nvcuvid.h")
+        message(FATAL_ERROR "Portable requires NVIDIA NVDEC")
+    endif()
+
+    message(STATUS "Universal Portable hardware requirements: PASS")
+endif()
+
 # Newcamd is a loadable CA backend, not part of the main executable.
 add_library(dvbstreamer5_ca_newcamd SHARED
     src/ca/backends/newcamd/NewcamdPlugin.cpp
@@ -618,6 +653,11 @@ add_executable(dvbstreamer5_hardware_ci_stream_test tests/test_hardware_ci_strea
 target_include_directories(dvbstreamer5_hardware_ci_stream_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(dvbstreamer5_hardware_ci_stream_test PRIVATE dvbstreamer5_jsoncpp Threads::Threads)
 add_test(NAME hardware_ci_stream_v683 COMMAND dvbstreamer5_hardware_ci_stream_test)
+add_executable(dvbstreamer5_hw_mmi_test tests/test_hardware_ci_mmi_v700_1.cpp)
+target_include_directories(dvbstreamer5_hw_mmi_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(dvbstreamer5_hw_mmi_test PRIVATE dvbstreamer5_jsoncpp Threads::Threads)
+add_test(NAME hardware_ci_mmi_v700_1 COMMAND dvbstreamer5_hw_mmi_test)
+set_tests_properties(hardware_ci_mmi_v700_1 PROPERTIES TIMEOUT 20)
 add_executable(dvbstreamer5_hardware_ci_multi_test tests/test_hardware_ci_multi_v684.cpp)
 target_include_directories(dvbstreamer5_hardware_ci_multi_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(dvbstreamer5_hardware_ci_multi_test PRIVATE dvbstreamer5_jsoncpp Threads::Threads)

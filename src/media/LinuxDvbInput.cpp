@@ -1340,6 +1340,38 @@ bool LinuxDvbInput::read(
 #endif
 }
 
+bool LinuxDvbInput::replaceScanPidFilters(const std::vector<std::uint16_t>& pids, std::string& error) {
+#ifdef __linux__
+    if (frontendFd_ < 0 || dvrFd_ < 0 || pids.empty() || pids.size() > kMaxPidFilters) {
+        error = "Invalid scan PID filter request"; return false;
+    }
+    for (auto pid : pids) if (pid > 8192) { error = "Invalid scan PID"; return false; }
+    for (int fd : demuxFds_) { ::ioctl(fd, DMX_STOP); ::close(fd); }
+    demuxFds_.clear();
+    LinuxDvbTuneConfig config;
+    config.adapter = frontendAdapter_; config.frontend = frontendIndex_;
+    const auto path = devicePath(config, "demux");
+    for (auto pid : pids) {
+        int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) { error = deviceError("scan demux open", path); break; }
+        ::ioctl(fd, DMX_SET_BUFFER_SIZE, kDmxBufferBytes);
+        dmx_pes_filter_params filter {};
+        filter.pid = pid; filter.input = DMX_IN_FRONTEND;
+        filter.output = DMX_OUT_TS_TAP; filter.pes_type = DMX_PES_OTHER;
+        filter.flags = DMX_IMMEDIATE_START;
+        if (::ioctl(fd, DMX_SET_PES_FILTER, &filter) != 0) {
+            error = deviceError("scan PID filter", path); ::close(fd); break;
+        }
+        demuxFds_.push_back(fd);
+    }
+    if (demuxFds_.size() == pids.size()) { error.clear(); return true; }
+    for (int fd : demuxFds_) { ::ioctl(fd, DMX_STOP); ::close(fd); }
+    demuxFds_.clear(); return false;
+#else
+    (void)pids; error = "Linux DVB required"; return false;
+#endif
+}
+
 void LinuxDvbInput::close() noexcept {
 #ifdef __linux__
     if (dvrFd_ >= 0) {

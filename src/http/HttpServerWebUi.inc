@@ -4312,6 +4312,22 @@ async function fetchJson(url, options={}, timeoutMs=30000) {
     const response = await fetch(url, {...options, signal: controller.signal});
     let data = {};
     try { data = await response.json(); } catch (_) {}
+    if (response.status === 403 &&
+        String(url).startsWith('/api/hardware-ci/') &&
+        data.error === 'Active administrator panel session required') {
+      if (!window.hardwareCiReauthPending) {
+        window.hardwareCiReauthPending = true;
+        const message = graphicsText(
+          'Для управления CI/CAM необходимо повторно войти в панель. Перейти к авторизации?',
+          'CI/CAM requires an active administrator session. Sign in again?',
+          'Za CI/CAM potrebna je aktivna administratorska sesija. Ponovna prijava?',
+          'CI/CAM erfordert eine aktive Administratorsitzung. Erneut anmelden?'
+        );
+        if (window.confirm(message)) {
+          window.location.replace('/logout');
+        }
+      }
+    }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;
   } catch (error) {
@@ -13501,7 +13517,7 @@ function hardwareCiMmiPanel(root,d){
   const controls=make('div');root.append(controls);
   const status=make('p');status.setAttribute('role','status');root.append(status);
   const menu=make('div');root.append(menu);
-  let snapshot=null,busy=false,timer=null;
+  let snapshot=null,busy=false,timer=null,openingUntil=0;
   const request=(path,payload)=>fetchJson('/api/hardware-ci/mmi/'+path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify(payload)},10000);
   const address=()=>{const n=Number(slot.value);if(!Number.isInteger(n)||n<0||n>31||slot.value==='')throw Error('Invalid slot');return {adapter:d.adapter,device:d.device,slot:n};};
   const button=(parent,text,fn)=>{const b=make('button',text);b.type='button';b.className='button-secondary';b.onclick=fn;parent.append(b);return b;};
@@ -13509,12 +13525,31 @@ function hardwareCiMmiPanel(root,d){
     if(!root.isConnected){clearTimeout(timer);return;}
     if(busy)return;
     busy=true;clearTimeout(timer);slot.disabled=true;
-    try{snapshot=await request('status',address());render();}
-    catch(e){snapshot=null;menu.replaceChildren();status.textContent=e.message||String(e);renderButtons();}
+    try{
+      snapshot=await request('status',address());
+      if(!root.isConnected)return;
+      if(Date.now()>=openingUntil||!snapshot.worker_active||!snapshot.configured)openingUntil=0;
+      if(openingUntil&&snapshot.mmi?.ready){
+        openingUntil=0;
+        await request('command',{...address(),revision:snapshot.mmi.revision,action:'enter'});
+      }
+      render();
+    }
+    catch(e){openingUntil=0;snapshot=null;menu.replaceChildren();status.textContent=e.message||String(e);renderButtons();}
     finally{busy=false;slot.disabled=false;if(root.isConnected)timer=setTimeout(refresh,3000);}
   };
   const send=async(action,choice)=>{
-    if(busy||!snapshot?.mmi?.ready)return;
+    if(busy||!root.isConnected||!snapshot?.configured)return;
+    if(action==='enter'&&!snapshot.mmi?.ready){
+      busy=true;clearTimeout(timer);slot.disabled=true;
+      try{
+        await request('command',{...address(),action:'prepare',revision:'0'});
+        openingUntil=Date.now()+50000;
+      }catch(e){status.textContent=e.message;timer=setTimeout(refresh,3000);return;}
+      finally{busy=false;slot.disabled=false;}
+      await refresh();return;
+    }
+    if(!snapshot.mmi?.ready)return;
     busy=true;clearTimeout(timer);slot.disabled=true;
     try{await request('command',{...address(),revision:snapshot.mmi.revision,action,...(choice===undefined?{}:{choice})});}
     catch(e){status.textContent=e.message||String(e);}
@@ -13523,11 +13558,23 @@ function hardwareCiMmiPanel(root,d){
   const enter=button(controls,l('Меню CAM','CAM menu','CAM izbornik','CAM-Menü'),()=>send('enter'));
   const close=button(controls,l('Закрыть меню','Close menu','Zatvori izbornik','Menü schließen'),()=>send('close'));
   button(controls,l('Обновить','Refresh','Osvježi','Aktualisieren'),refresh);
-  function renderButtons(){enter.disabled=close.disabled=!snapshot?.mmi?.ready;}
+  function renderButtons(){
+    enter.disabled=!snapshot?.configured||!!openingUntil;
+    close.disabled=!snapshot?.mmi?.ready;
+  }
   function render(){
     renderButtons();menu.replaceChildren();
     const m=snapshot?.mmi,st=m?.state||{};
-    status.textContent=(m?.ready?l('MMI готов','MMI ready','MMI spreman','MMI bereit'):l('MMI недоступен или отключён','MMI unavailable or disabled','MMI nedostupan ili isključen','MMI nicht verfügbar oder deaktiviert'))+' · '+(m?.request_result||'');
+    status.textContent=!snapshot.configured?l('MMI отключён для слота','MMI disabled for this slot','MMI je isključen','MMI deaktiviert'):
+      m?.ready?l('MMI готов','MMI ready','MMI spreman','MMI bereit')+' · '+m.request_result:
+      snapshot.worker_active?l('Подключение CAM','Connecting CAM','Spajanje CAM-a','CAM wird verbunden'):
+      snapshot.recovery_state==='failed'?l('Ошибка CAM','CAM failed','Greška CAM-a','CAM-Fehler'):
+      l('Для подключения нажмите «Меню CAM»','Select CAM menu to connect','Odaberite CAM izbornik','CAM-Menü zum Verbinden wählen');
+    const info=snapshot.cam_information;
+    const hex=n=>'0x'+Number(n).toString(16).toUpperCase().padStart(4,'0');
+    if(info?.application_received)menu.append(make('p',hardwareCiHexText(info.menu_text_hex)+' · '+
+      l('Производитель','Manufacturer','Proizvođač','Hersteller')+' '+hex(info.manufacturer_id)+' / '+hex(info.manufacturer_code)));
+    if(info?.caids?.length)menu.append(make('p','CAID '+info.caids.map(hex).join(', ')));
     if(Number.isInteger(snapshot?.waiting_clients)){
       menu.append(make('p',l('Программы CAM','CAM services','CAM servisi','CAM-Programme')+': '+Number(snapshot.reserved_services||0)+' / '+Number(snapshot.service_limit||0)+' · '+l('В очереди','Waiting','Na čekanju','Wartend')+': '+snapshot.waiting_clients));
       menu.append(make('p',l('Резерв высокого приоритета','High priority reserve','Rezerva visokog prioriteta','Reserve hoher Priorität')+': '+Number(snapshot.priority_reserve||0)+' · '+l('Автомаршрут','Auto route','Automatska ruta','Auto-Route')+': '+(snapshot.route_allowed?'✓':'—')));
@@ -13553,7 +13600,7 @@ function hardwareCiMmiPanel(root,d){
       button(menu,l('Отменить запрос','Cancel request','Otkaži zahtjev','Anfrage abbrechen'),()=>send('cancel'));
     }
   }
-  slot.onchange=()=>{snapshot=null;menu.replaceChildren();renderButtons();refresh();};
+  slot.onchange=()=>{openingUntil=0;snapshot=null;menu.replaceChildren();renderButtons();refresh();};
   renderButtons();refresh();
 }
 async function hardwareCiAllocationSummary(root){
@@ -13684,6 +13731,7 @@ async function hardwareCiCompatibilityPanel(root){
   refresh.onclick=load;await load();
 }
 async function openHardwareCiModal(){
+  window.hardwareCiReauthPending = false;
   const l=graphicsText,esc=escapeHtmlValue;
   try{
     const data=await fetchJson('/api/hardware-ci',{cache:'no-store'},10000);
@@ -13704,7 +13752,16 @@ async function openHardwareCiModal(){
         if(!confirm(l('Проверка открывает CA-устройство. Выполнять только когда CAM не используется и запланировано обслуживание. Продолжить?','Probe opens the CA device. Only run during maintenance when no other application uses the CAM. Continue?','Provjera otvara CA uređaj. Pokrenite samo tijekom održavanja kada CAM nije u uporabi. Nastaviti?','Die Prüfung öffnet das CA-Gerät. Nur bei Wartung ohne andere CAM-Nutzung ausführen. Fortfahren?')))return;
         button.disabled=true;try{
           const v=await fetchJson('/api/hardware-ci/probe',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'DVBStreamer5'},body:JSON.stringify({adapter:d.adapter,device:d.device,maintenance_confirmed:true})},15000);
-          out.textContent=JSON.stringify(v,null,2);
+          const details=document.createElement('details'),summary=document.createElement('summary');
+          summary.textContent=l('Диагностика слота','Slot diagnostics','Dijagnostika utora','Slotdiagnose');
+          details.append(summary,document.createTextNode(JSON.stringify(v,null,2)));
+          const rows=(v.slots||[]).map(x=>{
+            const state=x.status!=='ok'?l('Ошибка чтения','Read error','Greška čitanja','Lesefehler'):
+              !x.present?l('Нет модуля','Empty','Prazno','Leer'):
+              x.ready?l('Готов','Ready','Spreman','Bereit'):l('Инициализация','Initializing','Pokretanje','Initialisierung');
+            return l('Слот','Slot','Utor','Schacht')+' '+x.slot+' · '+state;
+          });
+          out.replaceChildren(document.createTextNode(rows.join('\n')||String(v.error||v.status||'—')),details);
         }catch(e){out.textContent=e.message||String(e);}finally{button.disabled=false;}
       };
     });

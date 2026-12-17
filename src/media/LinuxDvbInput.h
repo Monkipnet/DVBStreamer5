@@ -65,6 +65,7 @@ public:
         std::size_t& received,
         int timeoutMs,
         std::string& error);
+    bool replaceScanPidFilters(const std::vector<std::uint16_t>& pids, std::string& error);
     void close() noexcept;
 
     static bool parsePidList(

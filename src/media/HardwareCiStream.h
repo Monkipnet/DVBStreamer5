@@ -433,13 +433,29 @@ public:
     CamDeviceWorker(int adapter,int device,std::string tune,unsigned limit,unsigned slot,bool enableMmi=false):
         adapter_(adapter),device_(device),limit_(limit),slot_(slot),tune_(tune),admission_(std::move(tune),limit,camConfiguredReserve(adapter,device,slot)),mmiEnabled_(enableMmi){}
     ~CamDeviceWorker(){shutdown_=true;if(thread_.joinable())thread_.join();}
+    bool finished()const{return finished_.load();}
+    bool prepareMenu(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!mmiEnabled_||dead_||shutdown_)return false;
+        menuUntil_=ciNow()+90000;
+        if(!startLocked()){menuUntil_=0;return false;}
+        return true;
+    }
     bool attach(const std::shared_ptr<CamClient>& c,const std::string& tune,unsigned limit,std::string& e,const std::vector<std::uint16_t>* automaticCaids=nullptr){
         std::lock_guard<std::mutex> l(mutex_);
         if(dead_||shutdown_){e="CAM worker failed or closing";return false;}
         if(c->stop||c->failed||c->detached){e="CAM consumer no longer active";return false;}
         const auto range=clients_.equal_range(c->sid);
         if(std::any_of(range.first,range.second,[&](const auto& item){return item.second==c;})||std::any_of(waiting_.begin(),waiting_.end(),[&](const auto& item){return item.client==c;})){e="CAM consumer already attached";return false;}
-        if(!c->sid||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
+        if(!automaticCaids&&c->sid&&limit>=1&&limit<=16&&idleLocked()){
+            auto claim=CamTuneClaim::acquire(adapter_,device_,tune);
+            if(!claim){e="Another CI slot is using a different transponder";return false;}
+            tune_=tune;
+            limit_=limit;
+            admission_=CamAdmission(tune,limit,camConfiguredReserve(adapter_,device_,slot_));
+            transportClaim_=std::move(claim);
+        }
+        if(!c->sid||!transportClaim_||!admission_.compatible(tune,limit)){e="CAM transponder, service limit or SID invalid";return false;}
         const bool releasing=releasing_.count(c->sid)!=0;
         const bool protectedCapacity=admission_.reserve()>0&&admission_.size()>=limit_-admission_.reserve();
         // A high-priority request may use reserved capacity if no earlier
@@ -461,6 +477,7 @@ public:
             if(automaticCaids){e="CAM automatic admission unavailable";return false;}
             const auto wait=c->waitSeconds<0?(camWaitEnabled()?30:0):c->waitSeconds;
             if(!wait||!thread_.joinable()||waiting_.size()>=64){
+                if(idleLocked())transportClaim_.reset();
                 if(releasing)e="CAM service release pending";
                 else if(waitTurn)e="CAM requests waiting";
                 return false;
@@ -470,10 +487,7 @@ public:
             e.clear();return true;
         }
         lastAdmissionError_.clear();c->attachedAt=ciNow();clients_.emplace(c->sid,c);
-        if(!thread_.joinable()){
-            try{thread_=std::thread([this]{try{run();}catch(const std::exception& e){failAll(e.what());}catch(...){failAll("CAM worker exception");}});}
-            catch(const std::exception& ex){eraseClientLocked(c);e=ex.what();return false;}
-        }
+        if(!startLocked()){eraseClientLocked(c);e="Unable to start CAM worker";return false;}
         return true;
     }
     void detach(const std::shared_ptr<CamClient>& c)noexcept{
@@ -490,6 +504,8 @@ public:
         Json::Value v(Json::objectValue);
         v["enabled"]=mmiEnabled_;v["worker_active"]=!dead_&&!shutdown_;
         {std::lock_guard<std::mutex> l(mutex_);v["active_clients"]=static_cast<unsigned>(clients_.size());v["reserved_services"]=static_cast<unsigned>(admission_.size());v["service_limit"]=limit_;v["priority_reserve"]=admission_.reserve();v["route_allowed"]=camRouteAllowed(adapter_,device_,slot_);v["ready"]=allocationReady_&&!dead_&&!shutdown_;
+         v["mode"]=dead_||shutdown_?"idle":idleLocked()?"mmi_only":"streaming";
+         v["cam_information"]=camInformation(auditInfo_,allocationReady_,static_cast<unsigned>(admission_.size()),false);
          v["last_admission_error"]=lastAdmissionError_;v["recovery_state"]=recoveryState_;v["last_link_failure"]=lastLinkFailure_;v["last_link_error"]=lastLinkError_;v["recovery_cycles"]=recoveryCycles_;v["reconnect_attempts"]=Json::UInt64(reconnectAttempts_);v["link_outage"]=linkOutage_.snapshot(ciNow());v["services"]=Json::Value(Json::arrayValue);
          for(const auto& item:admission_.services()){Json::Value service(Json::objectValue);service["sid"]=item.first;service["consumers"]=item.second;v["services"].append(service);}
          v["waiting_clients"]=static_cast<unsigned>(waiting_.size());v["wait_queue"]=Json::Value(Json::arrayValue);for(const auto& item:waiting_){Json::Value q(Json::objectValue);q["sid"]=item.client->sid;q["priority"]=item.priority;q["effective_priority"]=item.effective(ciNow());q["timeout_ms"]=Json::UInt64(item.timeoutMs);const auto now=ciNow();const auto elapsed=now>=item.since?now-item.since:0;q["remaining_ms"]=Json::UInt64(elapsed>=item.timeoutMs?0:item.timeoutMs-elapsed);v["wait_queue"].append(q);}}v["mmi"]=mailbox_.status();
@@ -523,15 +539,40 @@ public:
         CamCandidate c;c.adapter=adapter_;c.device=device_;c.slot=slot_;c.limit=limit_;
         c.used=static_cast<unsigned>(admission_.size());c.consumers=admission_.consumers(sid);
         c.ready=allocationReady_&&!dead_&&!shutdown_;c.routeAllowed=camRouteAllowed(adapter_,device_,slot_);
-        c.sameTune=tune==tune_;c.releasing=releasing_.count(sid)!=0;c.caids=allocationCaids_;c.reserve=admission_.reserve();return c;
+        c.sameTune=transportClaim_&&tune==tune_;c.releasing=releasing_.count(sid)!=0;c.caids=allocationCaids_;c.reserve=admission_.reserve();return c;
     }
-    unsigned limit()const{return limit_;}
+    unsigned limit()const{std::lock_guard<std::mutex> l(mutex_);return limit_;}
     bool mmiEnabled()const{return mmiEnabled_;}
-    bool submitMmi(MmiCommand cmd,std::uint64_t* accepted=nullptr){return !dead_&&!shutdown_&&mailbox_.put(std::move(cmd),accepted);}
+    bool submitMmi(MmiCommand cmd,std::uint64_t* accepted=nullptr){
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool closing=cmd.action==ServiceController::MmiAction::Close;
+        if(dead_||shutdown_||!mailbox_.put(std::move(cmd),accepted))return false;
+        menuUntil_=ciNow()+(closing?7000:90000);
+        return true;
+    }
     std::size_t count()const{std::lock_guard<std::mutex> l(mutex_);return clients_.size();}
 private:
     int adapter_,device_;unsigned limit_,slot_;std::string tune_;CamAdmission admission_;
     const bool mmiEnabled_;MmiMailbox mailbox_;
+    CamTuneClaim::Handle transportClaim_;
+    std::uint64_t menuUntil_=0; // mutex_, status polls never renew this
+    std::atomic<bool> finished_{false};
+    bool idleLocked()const{
+        return clients_.empty()&&waiting_.empty()&&releasing_.empty()&&!admission_.size();
+    }
+    bool startLocked(){
+        if(thread_.joinable())return true;
+        try{
+            thread_=std::thread([this]{
+                try{run();}
+                catch(const std::exception& e){failAll(e.what());}
+                catch(...){failAll("CAM worker exception");}
+                {std::lock_guard<std::mutex> l(mutex_);transportClaim_.reset();}
+                finished_=true;
+            });
+            return true;
+        }catch(const std::exception&){return false;}
+    }
     mutable std::mutex mutex_;std::condition_variable condition_;
     std::multimap<std::uint16_t,std::shared_ptr<CamClient>> clients_;
     std::string lastAdmissionError_; // mutex_
@@ -553,7 +594,9 @@ private:
     void eraseClientLocked(const std::shared_ptr<CamClient>& c){
         auto range=clients_.equal_range(c->sid);
         for(auto it=range.first;it!=range.second;++it)if(it->second==c){
-            clients_.erase(it);admission_.remove(c->sid);break;
+            clients_.erase(it);admission_.remove(c->sid);
+            if(clients_.empty()&&waiting_.empty()&&!admission_.size())transportClaim_.reset();
+            break;
         }
         c->detached=true;
     }
@@ -608,13 +651,17 @@ private:
     }
     bool retireIfIdle(){
         std::lock_guard<std::mutex> l(mutex_);
-        if(!clients_.empty()||!waiting_.empty())return false;
+        if(!idleLocked())return false;
+        transportClaim_.reset();
+        if(ciNow()<menuUntil_)return false;
         shutdown_=true;allocationReady_=false;allocationCaids_.clear();auditInfo_=session::Info{};recoveryState_="closing";sampleHistoryLocked(ciNow());return true;
     }
     static void sleep(){std::this_thread::sleep_for(std::chrono::milliseconds(20));}
     void run(){
-        LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);std::string e;
-        // Wait for a valid PMT before opening the shared physical device.
+        LinuxCiLink link;auto controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),16,mmiEnabled_);std::string e;
+        // CamAdmission enforces the current per-slot limit before selection.
+        // The controller can survive a new admission policy after idle.
+        // Only an explicit menu lease permits startup without PMT.
         while(!shutdown_){
             {std::lock_guard<std::mutex> l(mutex_);sampleHistoryLocked(ciNow());}
             promoteWaiting(ciNow());
@@ -625,6 +672,7 @@ private:
                 have=have||valid;
                 if(!valid&&ciNow()-c->attachedAt>=15000){c->fail("PMT timeout");remove(c);}
             }
+            {std::lock_guard<std::mutex> l(mutex_);have=have||ciNow()<menuUntil_;}
             if(have)break;
             if(retireIfIdle())return;
             sleep();
@@ -646,13 +694,13 @@ private:
                 for(auto& c:clients())if(c->stop||c->failed)remove(c);
                 promoteWaiting(ciNow(),!count());
                 {std::lock_guard<std::mutex> l(mutex_);sampleHistoryLocked(ciNow());}
-                return count()!=0;
+                return !retireIfIdle();
             };
             for(unsigned attempt=0;attempt<32&&!shutdown_&&ciNow()<until;++attempt){
                 if(!housekeeping())return false;
                 {std::lock_guard<std::mutex> l(mutex_);++reconnectAttempts_;}
-                controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),limit_,mmiEnabled_);
-                if(link.open(adapter_,device_,e,slot_,tune_)&&controller->start(ciNow())){
+                controller=std::make_unique<ServiceController>(static_cast<std::uint8_t>(slot_),16,mmiEnabled_);
+                if(link.open(adapter_,device_,e,slot_)&&controller->start(ciNow())){
                     std::lock_guard<std::mutex> l(mutex_);recoveryState_="discovering";sampleHistoryLocked(ciNow());return true;
                 }
                 recordFailure();link.close();
@@ -824,8 +872,26 @@ public:
         std::vector<std::pair<std::tuple<int,int,unsigned>,std::shared_ptr<CamDeviceWorker>>> workers;
         {std::lock_guard<std::mutex> l(registryMutex());for(const auto& item:registry())if(auto w=item.second.lock())workers.emplace_back(item.first,std::move(w));}
         Json::Value result(Json::objectValue);result["active_workers"]=Json::Value(Json::arrayValue);
-        for(const auto& item:workers){auto v=item.second->mmiStatus();v.removeMember("mmi");v["adapter"]=std::get<0>(item.first);v["device"]=std::get<1>(item.first);v["slot"]=std::get<2>(item.first);result["active_workers"].append(v);}
+        for(const auto& item:workers){if(item.second->finished())continue;auto v=item.second->mmiStatus();v.removeMember("mmi");v.removeMember("cam_information");v["adapter"]=std::get<0>(item.first);v["device"]=std::get<1>(item.first);v["slot"]=std::get<2>(item.first);result["active_workers"].append(v);}
         return result;
+    }
+    static bool prepareMmi(int adapter,int device,unsigned slot){
+        if(adapter<0||adapter>255||device<0||device>255||slot>=32||
+           !mmiSlotConfigured(adapter,device,slot))return false;
+        std::lock_guard<std::mutex> lock(registryMutex());
+        reapMenus();
+        const SlotKey key{adapter,device,slot};
+        auto& entry=registry()[key];
+        auto worker=entry.lock();
+        if(!worker||worker->finished()){
+            SlotPolicy policy;
+            CentralSlotPolicy::instance().lookup(adapter,device,slot,policy);
+            worker=std::make_shared<CamDeviceWorker>(adapter,device,"",policy.limit,slot,true);
+            entry=worker;
+        }
+        if(!worker->prepareMenu())return false;
+        menus()[key]=worker;
+        return true;
     }
     static Json::Value remoteMmiStatus(int adapter,int device,unsigned slot){
         std::shared_ptr<CamDeviceWorker> worker;
@@ -843,7 +909,11 @@ public:
         std::shared_ptr<CamDeviceWorker> worker;
         {std::lock_guard<std::mutex> l(registryMutex());auto it=registry().find({adapter,device,slot});
          if(it!=registry().end())worker=it->second.lock();}
-        return worker&&worker->submitMmi(std::move(cmd),&id);
+        if(!worker||!mmiSlotConfigured(adapter,device,slot))return false;
+        std::lock_guard<std::mutex> lock(registryMutex());
+        if(!worker->submitMmi(std::move(cmd),&id))return false;
+        menus()[{adapter,device,slot}]=worker;
+        return true;
     }
     ~StreamCam(){stop();}
     StreamCam(const StreamCam&)=delete;StreamCam& operator=(const StreamCam&)=delete;
@@ -893,7 +963,9 @@ public:
             std::lock_guard<std::mutex> state(c_->mutex);limit_=policy.limit;
         }
         for(auto it=registry().begin();it!=registry().end();){if(it->second.expired())it=registry().erase(it);else ++it;}
+        reapMenus();
         auto& entry=registry()[{adapter_,device_,slot_}];auto worker=entry.lock();
+        if(worker&&worker->finished())worker.reset();
         if(!worker){worker=std::make_shared<CamDeviceWorker>(adapter_,device_,tune_,limit_,slot_,mmiSlotConfigured(adapter_,device_,slot_));entry=worker;}
         if(!worker->attach(c_,tune_,limit_,error))return false;
         worker_=std::move(worker);return true;
@@ -936,6 +1008,18 @@ private:
     std::shared_ptr<CamDeviceWorker> worker_;
     const std::string assignmentMode_;
     std::string assignment_="manual"; // protected by c_->mutex
+    static std::map<SlotKey,std::shared_ptr<CamDeviceWorker>>& menus(){
+        LinuxCiLink::initializeRegistry();
+        static std::map<SlotKey,std::shared_ptr<CamDeviceWorker>> owners;
+        return owners;
+    }
+    static void reapMenus(){
+        auto& owners=menus();
+        for(auto it=owners.begin();it!=owners.end();){
+            if(it->second->finished())it=owners.erase(it);
+            else ++it;
+        }
+    }
     using Registry=std::map<std::tuple<int,int,unsigned>,std::weak_ptr<CamDeviceWorker>>;
     static Registry& registry(){static Registry r;return r;}
     static std::mutex& registryMutex(){static std::mutex m;return m;}

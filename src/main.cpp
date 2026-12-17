@@ -24,7 +24,14 @@
 // background workers, then keep the shared Asio event loop alive. Slow tuner/network
 // startup must never delay the Web UI.
 
-int main() {
+int main(int argc, char* argv[]) {
+    if (argc == 2 && std::string(argv[1]) == "--version") {
+        std::cout << dvbstreamer5::app::kProductName
+                  << " " << dvbstreamer5::app::kProgramVersion
+                  << std::endl;
+        return 0;
+    }
+
 #if defined(__GLIBC__)
     // Limit glibc allocator arenas for long-running network worker threads.
     // glibc otherwise creates many independent malloc arenas and keeps freed

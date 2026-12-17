@@ -63,9 +63,27 @@ inline CiLinkFailure ciSlotFailure(bool readOk,bool link,bool present,bool ready
     if(!ready)return CiLinkFailure::SlotNotReady;
     return CiLinkFailure::None;
 }
+// One transport per CA node, including across independent CI slots.
+// A menu does not consume transport capacity. A shared claim survives
+// link recovery and is released only after the last service is removed.
+class CamTuneClaim {
+public:
+    using Handle=std::shared_ptr<const std::string>;
+    static Handle acquire(int adapter,int device,const std::string& tune){
+        static std::mutex mutex;
+        static std::map<std::pair<int,int>,std::weak_ptr<const std::string>> claims;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto& entry=claims[{adapter,device}];
+        if(auto current=entry.lock())return *current==tune?current:Handle{};
+        auto next=std::make_shared<const std::string>(tune);
+        entry=next;
+        return next;
+    }
+};
+
 class LinuxCiLink {
     struct DeviceLink {
-        std::mutex mutex;SlotInbox inbox;std::string tune;int fd=-1;unsigned count=0;
+        std::mutex mutex;SlotInbox inbox;int fd=-1;unsigned count=0;
         bool broken=false;
         ~DeviceLink(){
 #ifdef __linux__
@@ -77,6 +95,8 @@ class LinuxCiLink {
     static std::mutex& registryMutex(){static std::mutex m;return m;}
     static std::map<Key,std::weak_ptr<DeviceLink>>& registry(){static std::map<Key,std::weak_ptr<DeviceLink>> r;return r;}
 public:
+    // Construct the device registry before any persistent menu owners.
+    static void initializeRegistry(){(void)registryMutex();(void)registry();}
     LinuxCiLink()=default;
     ~LinuxCiLink(){close();}
     LinuxCiLink(const LinuxCiLink&)=delete;
@@ -100,13 +120,14 @@ public:
             if(::ioctl(d->fd,CA_GET_CAP,&caps)<0||!caps.slot_num||caps.slot_num>32||!(caps.slot_type&CA_CI_LINK)){
                 failure_=CiLinkFailure::Unsupported;error="CA_CI_LINK device with 1–32 slots required";return false;
             }
-            d->count=caps.slot_num;d->tune=tune;entry=d;
+            d->count=caps.slot_num;entry=d;
         }
         std::lock_guard<std::mutex> l(d->mutex);
-        if(d->broken||d->tune!=tune||slot>=d->count){failure_=d->broken?CiLinkFailure::DeviceIo:CiLinkFailure::Unsupported;error="CA device failed, different transponder or invalid slot";return false;}
+        auto claim=tune.empty()?CamTuneClaim::Handle{}:CamTuneClaim::acquire(adapter,device,tune);
+        if(d->broken||(!tune.empty()&&!claim)||slot>=d->count){failure_=d->broken?CiLinkFailure::DeviceIo:CiLinkFailure::Unsupported;error="CA device failed, different transponder or invalid slot";return false;}
         if(!readyLocked(*d,slot,error,failure_))return false;
         if(!d->inbox.reserve(slot)){failure_=CiLinkFailure::Quarantined;error="CI slot busy or quarantined";return false;}
-        device_=std::move(d);slot_=slot;error.clear();return true;
+        claim_=std::move(claim);device_=std::move(d);slot_=slot;error.clear();return true;
 #else
         (void)adapter;(void)device;(void)slot;(void)tune;error="Linux CA API unavailable";return false;
 #endif
@@ -155,9 +176,10 @@ public:
     void close()noexcept{
         auto d=std::move(device_);
         if(d){std::lock_guard<std::mutex> l(d->mutex);d->inbox.release(slot_,clean_&&!d->broken);}
-        checked_=false;clean_=false;lastCheck_=0;
+        claim_.reset();checked_=false;clean_=false;lastCheck_=0;
     }
 private:
+    CamTuneClaim::Handle claim_;
     std::shared_ptr<DeviceLink> device_;unsigned slot_=0;
     CiLinkFailure failure_=CiLinkFailure::None;
     bool checked_=false,clean_=false;std::uint64_t lastCheck_=0;

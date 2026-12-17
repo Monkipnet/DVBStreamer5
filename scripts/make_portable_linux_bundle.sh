@@ -136,7 +136,7 @@ if [[ -n "$TSDECRYPT_BINARY" ]]; then
     install -m 0755 "$TSDECRYPT_BINARY" "$STAGE/bin/tsdecrypt.bin"
 fi
 VERSION="$(sed -n 's/.*kProgramVersion = "\([^"]*\)".*/\1/p' "$PROJECT_ROOT/src/AppVersion.h")"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "cannot determine binary release version"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "cannot determine binary release version"
 OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_ROOT/dist/${APP}-${VERSION}-linux-x86_64}"
 [[ "$OUTPUT_DIR" == /* ]] || OUTPUT_DIR="$PROJECT_ROOT/$OUTPUT_DIR"
 printf '%s\n' "$VERSION" > "$STAGE/VERSION"
@@ -590,7 +590,7 @@ if (( DO_ARCHIVE )); then
     # A custom --output-dir may be kept for staging, but the archive filename
     # must always carry the version embedded in the packaged VERSION file.
     ARCHIVE_NAME="$(basename -- "${OUTPUT_DIR%/}")"
-    if [[ "$ARCHIVE_NAME" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    if [[ "$ARCHIVE_NAME" =~ ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
         [[ "${BASH_REMATCH[1]}" == "$VERSION" ]] ||
             fail "--output-dir has a different release version from kProgramVersion: $ARCHIVE_NAME"
     fi

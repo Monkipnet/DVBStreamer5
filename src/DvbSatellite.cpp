@@ -549,6 +549,16 @@ public:
     }
     int transportStreamId() const { return actualTransportStreamId_; }
     int originalNetworkId() const { return actualOriginalNetworkId_; }
+    std::vector<uint16_t> pendingPmtPids() const {
+        std::set<uint16_t> pids;
+        for (const auto& [sid, pid] : programMap) {
+            const auto it = serviceMap.find(sid);
+            if (pid >= 0x20 && pid < 0x1fff &&
+                (it == serviceMap.end() || !it->second.pmtParsed || it->second.streamPids.empty()))
+                pids.insert(pid);
+        }
+        return {pids.begin(), pids.end()};
+    }
     std::size_t discoveredProgramCount() const { return programMap.size(); }
     std::size_t readyProgramCount() const {
         std::size_t ready = 0;
@@ -1094,16 +1104,55 @@ Json::Value runTune(const DvbSatelliteParams& params, bool collectServices, int 
         tune.lockTimeoutMs = timeoutMs;
 
         dvbstreamer5::media::network::LinuxDvbInput input;
+        bool psiFallback = false;
         tuned = input.open(tune, attemptError);
+        if (!tuned && collectServices && attemptError.find("cannot start DVB transport-stream filter") != std::string::npos) {
+            tune.pids = "0:1:16:17";
+            tuned = input.open(tune, attemptError);
+            psiFallback = tuned;
+        }
+        auto nextPsiBatch = std::chrono::steady_clock::now();
+        std::size_t psiOffset = 0;
+        std::vector<uint16_t> activePsi;
         if (tuned) {
             attemptStats = readFrontendStats(params);
             attemptStats.locked = true;
+            attemptDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+            const auto scanStarted = std::chrono::steady_clock::now();
             auto lastStatsRead = std::chrono::steady_clock::time_point{};
             // A full DVB-S2 transponder may deliver tens of megabits/s.
             // Consume large TS bursts instead of repeatedly poll/read on
             // 24 KiB chunks, especially with a 0x2000 full-transponder filter.
             std::array<std::uint8_t, 188 * 2048> buffer {};
             while (std::chrono::steady_clock::now() < attemptDeadline) {
+                const auto scanNow = std::chrono::steady_clock::now();
+                if (collectServices && !psiFallback &&
+                    scanNow - scanStarted >= std::chrono::milliseconds(2000) &&
+                    attemptScanner.patSectionsParsed() == 0) {
+                    psiFallback = true;
+                    attemptDeadline = scanNow + std::chrono::milliseconds(timeoutMs);
+                    std::cerr << "DVB SCAN PSI fallback: no PAT on full TS" << std::endl;
+                }
+                if (psiFallback && scanNow >= nextPsiBatch) {
+                    std::vector<uint16_t> wanted{0,1,16,17};
+                    const auto pending = attemptScanner.pendingPmtPids();
+                    if (!pending.empty()) {
+                        psiOffset %= pending.size();
+                        const auto count = std::min<std::size_t>(28, pending.size());
+                        for (std::size_t i = 0; i < count; ++i)
+                            wanted.push_back(pending[(psiOffset+i)%pending.size()]);
+                        psiOffset = (psiOffset+count)%pending.size();
+                    }
+                    std::sort(wanted.begin(), wanted.end());
+                    if (wanted != activePsi) {
+                        if (!input.replaceScanPidFilters(wanted, attemptError)) {
+                            std::cerr << "DVB SCAN PSI fallback failed: " << attemptError << std::endl;
+                            break;
+                        }
+                        activePsi = std::move(wanted);
+                    }
+                    nextPsiBatch = scanNow + std::chrono::milliseconds(1500);
+                }
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                     attemptDeadline - std::chrono::steady_clock::now());
                 const int waitMs = std::max(1, static_cast<int>(

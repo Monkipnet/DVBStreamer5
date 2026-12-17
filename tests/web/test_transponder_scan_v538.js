@@ -209,7 +209,7 @@ async function main(){
  assert.equal(setup.applyTransponderScanTune(yes.opened[0]),false);
  // Test depends on actual operator-visible instructions and stable version.
  assert.match(fs.readFileSync(path.join(__dirname,'../../src/AppVersion.h'),'utf8'),
-   /kProgramVersion = "10\.8\.(53[8-9]|5[4-9]\d|[6-9]\d\d)"/);
+   /kProgramVersion = "10\.8\.(53[8-9]|5[4-9]\d|[6-9]\d\d)(\.\d+)?"/);
  console.log('PASS V538: TP editor row, centered spoiler arrow, cancel, queued Stop, frontend release, exact TP context and RU/EN/HR');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -2082,7 +2082,8 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                     MmiCommand cmd;const auto revision=input["revision"].asString();const auto action=input["action"].asString();
                     bool valid=!revision.empty()&&revision.size()<=20&&std::all_of(revision.begin(),revision.end(),[](char c){return c>='0'&&c<='9';});
                     if(valid){try{cmd.revision=std::stoull(revision);}catch(...){valid=false;}}
-                    if(action=="enter")cmd.action=ServiceController::MmiAction::Enter;
+                    if(action=="prepare")valid=valid&&revision=="0";
+                    else if(action=="enter")cmd.action=ServiceController::MmiAction::Enter;
                     else if(action=="close")cmd.action=ServiceController::MmiAction::Close;
                     else if(action=="cancel")cmd.action=ServiceController::MmiAction::Cancel;
                     else if(action=="choose"&&input["choice"].isUInt()&&input["choice"].asUInt()<=255){
@@ -2090,6 +2091,15 @@ document.getElementById('loginForm').addEventListener('submit',async event=>{
                     }else valid=false;
                     std::uint64_t id=0;
                     if(!valid){res.result(http::status::bad_request);reply["error"]="Invalid MMI action or revision";}
+                    else if(action=="prepare"){
+                        if(revision!="0"||input.size()!=5){
+                            res.result(http::status::bad_request);reply["error"]="Invalid MMI preparation request";
+                        }else if(!StreamCam::prepareMmi(input["adapter"].asInt(),input["device"].asInt(),input["slot"].asUInt())){
+                            res.result(http::status::conflict);reply["error"]="MMI disabled or slot closing";
+                        }else{
+                            res.result(http::status::accepted);reply["result"]="starting";
+                        }
+                    }
                     else if(!StreamCam::remoteMmiCommand(input["adapter"].asInt(),input["device"].asInt(),input["slot"].asUInt(),std::move(cmd),id)){
                         res.result(http::status::conflict);reply["error"]="MMI disabled, busy or stale revision";
                     }else{res.result(http::status::accepted);reply["request_id"]=std::to_string(id);reply["result"]="queued";}
